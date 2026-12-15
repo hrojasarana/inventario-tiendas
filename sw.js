@@ -4,7 +4,7 @@
  * Las llamadas POST a Google Apps Script siempre van directo a red.
  * ============================================================================ */
 
-const CACHE_NAME = 'inv-tiendas-v1';
+const CACHE_NAME = 'inv-tiendas-v2';
 const APP_SHELL = [
   './',
   './index.html',

@@ -256,14 +256,77 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function normalizeText(str) {
-  return String(str || '')
+const CONECTORES_FERRETERIA = new Set([
+  'de', 'del', 'la', 'el', 'los', 'las', 'en', 'para', 'con', 'pulgada', 'pulgadas', 'pulg'
+]);
+
+const SINGULAR_EXCEPCIONES = new Set([
+  'mts', 'cms', 'mms', 'kgs', 'gls', 'lbs', 'pcs', 'und', 'pza', 'gris', 'plus', 'gas', 'mas', 'dos', 'tres', 'seis', 'siete', 'diez', 'acero', 'fierro'
+]);
+
+function singularizarSimple(palabra) {
+  if (!palabra || palabra.length < 4 || !/^[a-z]+$/.test(palabra)) return palabra;
+  if (SINGULAR_EXCEPCIONES.has(palabra)) return palabra;
+  if (palabra.endsWith('ces') && palabra.length >= 5) return palabra.slice(0, -3) + 'z';
+  if (palabra.endsWith('iones') && palabra.length >= 7) return palabra.slice(0, -2);
+  if (/(r|l|n|d)es$/.test(palabra) && palabra.length >= 5) return palabra.slice(0, -2);
+  if (palabra.endsWith('s') && !palabra.endsWith('ss')) return palabra.slice(0, -1);
+  return palabra;
+}
+
+function normalizarFerreteria(texto) {
+  let s = String(texto || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/["'“”]/g, ' ')
+    .toLowerCase();
+
+  // 1. Convertir frases habladas a medidas técnicas (orden específico -> general)
+  s = s
+    .replace(/\buno\s+y\s+medi[ao]\b/g, '1 1/2')
+    .replace(/\bdos\s+y\s+medi[ao]\b/g, '2 1/2')
+    .replace(/\btres\s+cuartos?\b/g, '3/4')
+    .replace(/\bun\s+cuarto\b/g, '1/4')
+    .replace(/\bun\s+octavo\b/g, '1/8')
+    .replace(/\btres\s+octavos?\b/g, '3/8')
+    .replace(/\bcinco\s+octavos?\b/g, '5/8')
+    .replace(/\bsiete\s+octavos?\b/g, '7/8')
+    .replace(/\bmedi[ao]\b/g, '1/2')
+    .replace(/\b(?:numero|nro\.?|num\.?)\s*(\d+)/g, '#$1');
+
+  // 2. Unificar "por" entre números y multiplicadores x / ×
+  s = s
+    .replace(/(\d+(?:[./]\d+)?)\s+por\s+(\d+(?:[./]\d+)?)/g, '$1x$2')
+    .replace(/(\d+(?:[./]\d+)?)\s+por\s+(\d+(?:[./]\d+)?)/g, '$1x$2')
+    .replace(/(\d+(?:[./]\d+)?)\s*[x×]\s*(\d+(?:[./]\d+)?)/g, '$1x$2')
+    .replace(/(\d+(?:[./]\d+)?)\s*[x×]\s*(\d+(?:[./]\d+)?)/g, '$1x$2');
+
+  // 3. Unificar símbolos (1/2" = 1/2, # 16 = #16, limpiar signos no técnicos)
+  s = s
+    .replace(/(\d+(?:\/\d+)?)\s*(?:"|''|″|”|“)/g, '$1')
+    .replace(/#\s+(\d+)/g, '#$1')
+    .replace(/['"“”″(),;:]+/g, ' ')
+    .replace(/(^|\s)\.(?=\s|$)/g, ' ')
+    .replace(/(?<![\d])\.(?![\d])/g, ' ')
+    .replace(/[-_]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+  if (!s) return '';
+
+  // 4. Quitar conectores y singularizar plurales simples
+  const tokens = s.split(' ').filter(Boolean);
+  const limpios = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tk = tokens[i];
+    if (CONECTORES_FERRETERIA.has(tk)) continue;
+    limpios.push(singularizarSimple(tk));
+  }
+
+  return limpios.join(' ');
+}
+
+function esTokenMedida(tk) {
+  return /\d/.test(tk) && (tk.includes('/') || tk.includes('#') || tk.includes('x') || /^\d+(?:\.\d+)?$/.test(tk));
 }
 
 function getStoreMeta(almacen, rol) {
@@ -339,7 +402,7 @@ async function callGasApi(action, extraPayload = {}, overridePin = null, overrid
 }
 
 /* ============================================================================
- * 4. MOTOR DE BÚSQUEDA DIFUSA LOCAL (2 NIVELES: st===1 PRIMERO, st===0 NIVEL 2)
+ * 4. MOTOR DE BÚSQUEDA PRECISO CON NORMALIZACIÓN FERRETERA (2 NIVELES)
  * ============================================================================ */
 
 function indexCatalog(catalogoRaw) {
@@ -348,11 +411,13 @@ function indexCatalog(catalogoRaw) {
 
   for (let i = 0; i < catalogoRaw.length; i++) {
     const raw = catalogoRaw[i];
-    const normD = normalizeText(raw.d);
-    const normM = normalizeText(raw.m);
-    const normF = normalizeText(raw.f);
-    const normC = normalizeText(raw.c);
+    const normD = normalizarFerreteria(raw.d);
+    const normM = normalizarFerreteria(raw.m);
+    const normF = normalizarFerreteria(raw.f);
+    const normC = String(raw.c || '').trim().toLowerCase();
     const fullText = (normC + ' ' + normD + ' ' + normM + ' ' + normF).trim();
+    const words = fullText.split(' ').filter(Boolean);
+    const descWords = normD.split(' ').filter(Boolean);
 
     const item = {
       c: String(raw.c || '').trim(),
@@ -366,12 +431,17 @@ function indexCatalog(catalogoRaw) {
       uf: String(raw.uf || '').trim(),
       st: Number(raw.st) === 1 ? 1 : 0,
       p: raw.p !== undefined ? Number(raw.p) : undefined,
+      ss: raw.ss !== undefined ? Number(raw.ss) : undefined,
+      s2: raw.s2 !== undefined ? Number(raw.s2) : undefined,
+      s4: raw.s4 !== undefined ? Number(raw.s4) : undefined,
       _normC: normC,
       _normD: normD,
       _normM: normM,
       _normF: normF,
       _full: fullText,
-      _words: fullText.split(' ').filter(Boolean)
+      _words: words,
+      _wordSet: new Set(words),
+      _descWords: descWords
     };
 
     state.catalogo.push(item);
@@ -379,31 +449,46 @@ function indexCatalog(catalogoRaw) {
   }
 }
 
-function scoreCatalogItem(item, normQuery, tokens, familiaActiva) {
+function evaluateCatalogItem(item, normQuery, rawCleanCode, tokens, familiaActiva) {
   let score = 0;
+  let exactCode = false;
+  let matchedCount = 0;
+  let measureTokensTotal = 0;
+  let measureExactCount = 0;
 
-  if (item._normC === normQuery) {
-    score += 10000;
-  } else if (item._normC.startsWith(normQuery)) {
-    score += 4000;
-  } else if (normQuery.length >= 3 && item._normC.includes(normQuery)) {
+  if (item._normC === rawCleanCode) {
+    score += 20000;
+    exactCode = true;
+  } else if (rawCleanCode.length >= 2 && item._normC.startsWith(rawCleanCode)) {
+    score += 5000;
+  } else if (rawCleanCode.length >= 3 && item._normC.includes(rawCleanCode)) {
     score += 1800;
   }
 
-  let matchedTokens = 0;
   for (let i = 0; i < tokens.length; i++) {
     const tk = tokens[i];
     if (!tk) continue;
 
+    const isMeasure = esTokenMedida(tk);
+    if (isMeasure) measureTokensTotal++;
+
     let tkScore = 0;
     if (item._normC === tk) {
-      tkScore = 500;
-    } else if (item._normD.includes(tk)) {
-      tkScore = 100;
-      if (item._words.includes(tk)) tkScore += 60;
-      else if (item._words.some((w) => w.startsWith(tk))) tkScore += 35;
+      tkScore = 600;
+    } else if (item._wordSet.has(tk)) {
+      tkScore = isMeasure ? 450 : 180;
+      if (isMeasure) measureExactCount++;
+      if (item._descWords[0] === tk) tkScore += 140;
+    } else if (!isMeasure && item._words.some((w) => w.startsWith(tk))) {
+      tkScore = 115;
+      if (item._descWords[0] && item._descWords[0].startsWith(tk)) tkScore += 80;
+    } else if (!isMeasure && item._normD.includes(tk)) {
+      tkScore = 80;
+    } else if (isMeasure && item._normD.includes(tk)) {
+      // Coincidencia parcial de medida (menor peso que medida exacta)
+      tkScore = 120;
     } else if (item._normM.includes(tk)) {
-      tkScore = 90;
+      tkScore = 95;
     } else if (item._normF.includes(tk)) {
       tkScore = 55;
     } else if (item._normC.includes(tk)) {
@@ -411,74 +496,102 @@ function scoreCatalogItem(item, normQuery, tokens, familiaActiva) {
     }
 
     if (tkScore > 0) {
-      matchedTokens++;
+      matchedCount++;
       score += tkScore;
     }
   }
 
-  // Exigir al menos coincidencia de 1 token (o mayoría si son muchos)
-  if (score === 0) return 0;
-  if (tokens.length > 1 && matchedTokens === tokens.length) {
-    score += 450;
-  } else if (tokens.length >= 3 && matchedTokens < Math.ceil(tokens.length * 0.5)) {
-    return 0;
+  if (matchedCount === 0 && !exactCode) {
+    return null;
   }
 
-  // Priorizar familia activa si está seleccionada
+  const allMatched = exactCode || matchedCount === tokens.length;
+
+  // Bonos de precisión: coincidencia inicial, todas las medidas exactas, familia activa, st === 1
+  if (normQuery && item._normD.startsWith(normQuery)) {
+    score += 500;
+  } else if (tokens[0] && item._normD.startsWith(tokens[0])) {
+    score += 220;
+  }
+
+  if (measureTokensTotal > 0 && measureExactCount === measureTokensTotal) {
+    score += 420;
+  }
+
   if (familiaActiva && familiaActiva !== 'TODAS' && item.f === familiaActiva) {
-    score += 380;
+    score += 320;
   }
 
-  // Leve prioridad a activos y nivel 1
+  if (item.st === 1) score += 180;
   if (item.a === 1) score += 20;
-  if (item.st === 1) score += 15;
 
-  return score;
+  const isExact = exactCode || (
+    allMatched && (
+      item._normD === normQuery ||
+      item._normD.startsWith(normQuery) ||
+      (measureTokensTotal > 0 && measureExactCount === measureTokensTotal)
+    )
+  );
+
+  return { item, score, allMatched, isExact };
 }
 
 function searchCatalog(query, options = {}) {
-  const { includeAllMaestro = false, exactCode = null, limit = 5 } = options;
+  const { includeAllMaestro = false, exactCode = null, limit = 10 } = options;
 
   // Coincidencia directa por código explicitado por voz (ej. "código 004512")
   if (exactCode) {
     const cleanCode = String(exactCode).replace(/\s+/g, '').trim();
     const direct = state.catalogoMap.get(cleanCode);
     if (direct) {
-      return { results: [direct], totalMatches: 1, hiddenMaestroCount: 0 };
+      return { results: [direct], totalMatches: 1, hiddenMaestroCount: 0, isRelaxed: false, topExact: true };
     }
   }
 
-  const normQuery = normalizeText(query);
-  if (!normQuery) {
-    return { results: [], totalMatches: 0, hiddenMaestroCount: 0 };
+  const rawCleanCode = String(query || '').replace(/\s+/g, '').trim().toLowerCase();
+  const normQuery = normalizarFerreteria(query);
+  if (!normQuery && !rawCleanCode) {
+    return { results: [], totalMatches: 0, hiddenMaestroCount: 0, isRelaxed: false, topExact: false };
   }
 
-  const tokens = normQuery.split(' ').filter(Boolean);
-  const scoredL1 = [];
-  let hiddenMaestroCount = 0;
+  const tokens = Array.from(new Set((normQuery || rawCleanCode).split(' ').filter(Boolean)));
+  const strictMatches = [];
+  const relaxedMatches = [];
+  let hiddenMaestroStrict = 0;
+  let hiddenMaestroRelaxed = 0;
 
   for (let i = 0; i < state.catalogo.length; i++) {
     const item = state.catalogo[i];
-    const s = scoreCatalogItem(item, normQuery, tokens, state.familiaActiva);
-    if (s <= 0) continue;
+    const ev = evaluateCatalogItem(item, normQuery, rawCleanCode, tokens, state.familiaActiva);
+    if (!ev) continue;
 
     if (includeAllMaestro || item.st === 1) {
-      scoredL1.push({ item, score: s });
+      if (ev.allMatched) strictMatches.push(ev);
+      else relaxedMatches.push(ev);
     } else {
-      hiddenMaestroCount++;
+      if (ev.allMatched) hiddenMaestroStrict++;
+      else hiddenMaestroRelaxed++;
     }
   }
 
-  scoredL1.sort((a, b) => {
+  // Nivel 1 estricto (AND): solo relajar a coincidencias parciales si AND da 0 resultados
+  const useRelaxed = strictMatches.length === 0 && relaxedMatches.length > 0;
+  const pool = useRelaxed ? relaxedMatches : strictMatches;
+
+  pool.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     if (b.item.st !== a.item.st) return b.item.st - a.item.st;
     return a.item.c.localeCompare(b.item.c);
   });
 
+  const topExact = pool.length > 0 && !useRelaxed && (pool[0].isExact || pool.length === 1);
+
   return {
-    results: scoredL1.slice(0, limit).map((x) => x.item),
-    totalMatches: scoredL1.length,
-    hiddenMaestroCount
+    results: pool.slice(0, limit).map((x) => x.item),
+    totalMatches: pool.length,
+    hiddenMaestroCount: hiddenMaestroStrict > 0 ? hiddenMaestroStrict : hiddenMaestroRelaxed,
+    isRelaxed: useRelaxed,
+    topExact
   };
 }
 
@@ -494,6 +607,9 @@ async function persistCatalogCache() {
       dec: it.dec, a: it.a, ft: it.ft, uf: it.uf, st: it.st
     };
     if (it.p !== undefined) obj.p = it.p;
+    if (it.ss !== undefined) obj.ss = it.ss;
+    if (it.s2 !== undefined) obj.s2 = it.s2;
+    if (it.s4 !== undefined) obj.s4 = it.s4;
     return obj;
   });
 
@@ -539,18 +655,18 @@ function updateSyncStatusUI() {
   const pending = getPendingCount();
   if (state.isSyncing) {
     elText.textContent = '🔄 Sincronizando...';
-    elBtn.className = 'min-h-[40px] px-3 rounded-lg border-2 border-blue-500 bg-blue-50 text-xs font-extrabold text-blue-900 flex items-center gap-1.5';
+    elBtn.className = 'h-7 px-2 rounded border border-blue-500 bg-blue-50 text-[10.5px] font-extrabold text-blue-900 flex items-center gap-1';
     return;
   }
 
   if (!state.isOnline || pending > 0) {
     elText.textContent = pending > 0
       ? `🟠 Cola offline (${pending})`
-      : '🟠 Sin señal (modo local)';
-    elBtn.className = 'min-h-[40px] px-3 rounded-lg border-2 border-amber-500 bg-amber-50 active:bg-amber-100 text-xs font-extrabold text-amber-950 flex items-center gap-1.5';
+      : '🟠 Sin señal (local)';
+    elBtn.className = 'h-7 px-2 rounded border border-amber-500 bg-amber-50 active:bg-amber-100 text-[10.5px] font-extrabold text-amber-950 flex items-center gap-1';
   } else {
     elText.textContent = '🟢 En línea';
-    elBtn.className = 'min-h-[40px] px-3 rounded-lg border-2 border-green-600 bg-green-50 active:bg-green-100 text-xs font-extrabold text-green-900 flex items-center gap-1.5';
+    elBtn.className = 'h-7 px-2 rounded border border-green-600 bg-green-50 active:bg-green-100 text-[10.5px] font-extrabold text-green-900 flex items-center gap-1';
   }
 }
 
@@ -676,6 +792,7 @@ async function authenticateWithPin(pin, almacenOpcional = null) {
       almacen: data.almacen,
       rol: data.rol,
       color_hex: data.color_hex,
+      ver_stock: data.ver_stock === true,
       bloque_activo: data.bloque_activo || null
     };
     localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(state.session));
@@ -749,7 +866,7 @@ function renderHeader() {
   const meta = getStoreMeta(almacen, rol);
 
   const header = document.getElementById('top-header');
-  header.className = `shrink-0 ${meta.headerClass} text-white px-3 py-2 shadow-sm`;
+  header.className = `shrink-0 ${meta.headerClass} text-white px-2.5 py-1.5 shadow-sm`;
 
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   if (themeMeta) themeMeta.setAttribute('content', meta.themeColor);
@@ -826,15 +943,15 @@ function switchTab(tab) {
   if (tab === 'reconteo') {
     viewConteo.classList.add('hidden');
     viewReconteo.classList.remove('hidden');
-    btnConteo.className = 'min-h-[40px] px-3 rounded-lg bg-white text-slate-900 border-2 border-slate-400 text-xs font-extrabold uppercase';
-    btnReconteo.className = 'min-h-[40px] px-3 rounded-lg bg-red-700 text-white text-xs font-black uppercase border-2 border-slate-900';
+    btnConteo.className = 'h-7 px-2.5 rounded bg-white text-slate-900 border border-slate-400 text-[10.5px] font-extrabold uppercase';
+    btnReconteo.className = 'h-7 px-2.5 rounded bg-red-700 text-white text-[10.5px] font-black uppercase border border-slate-900';
     renderReconteoList();
   } else {
     viewReconteo.classList.add('hidden');
     viewConteo.classList.remove('hidden');
-    btnConteo.className = 'min-h-[40px] px-3 rounded-lg bg-slate-900 text-white text-xs font-extrabold uppercase';
+    btnConteo.className = 'h-7 px-2.5 rounded bg-slate-900 text-white text-[10.5px] font-extrabold uppercase';
     if (state.colaReconteo.length > 0) {
-      btnReconteo.className = 'min-h-[40px] px-3 rounded-lg bg-red-600 active:bg-red-700 text-white text-xs font-black uppercase border-2 border-red-800';
+      btnReconteo.className = 'h-7 px-2.5 rounded bg-red-600 active:bg-red-700 text-white text-[10.5px] font-black uppercase border border-red-800';
     }
   }
 }
@@ -843,18 +960,19 @@ function renderReconteoList() {
   const container = document.getElementById('view-reconteo');
   if (state.colaReconteo.length === 0) {
     container.innerHTML = `
-      <div class="border-2 border-green-500 bg-green-50 rounded-2xl p-5 text-center space-y-2">
-        <p class="text-lg font-black text-green-900">✓ Sin reconteos pendientes</p>
-        <p class="text-sm font-bold text-green-800">Todos los ítems de la cola han sido recontados.</p>
+      <div class="border border-green-500 bg-green-50 rounded-xl p-3 text-center space-y-1">
+        <p class="text-sm font-black text-green-900">✓ Sin reconteos pendientes</p>
+        <p class="text-[11px] font-bold text-green-800">Todos los ítems de la cola han sido recontados.</p>
       </div>`;
     return;
   }
 
   let html = `
-    <div class="bg-red-50 border-2 border-red-300 rounded-xl px-3 py-2">
-      <p class="text-xs font-black text-red-900 uppercase">Cola de Reconteo Ciego (${state.colaReconteo.length})</p>
-      <p class="text-xs font-bold text-red-800">Toca un artículo para abrir Ronda 2. No se muestran cantidades previas ni stock teórico.</p>
-    </div>`;
+    <div class="bg-red-50 border border-red-300 rounded-lg px-2.5 py-1.5">
+      <p class="text-[11px] font-black text-red-900 uppercase">Cola de Reconteo Ciego (${state.colaReconteo.length})</p>
+      <p class="text-[10px] font-bold text-red-800">Toca una fila para abrir Ronda 2 (sin cantidades previas).</p>
+    </div>
+    <div class="border border-red-300 rounded-lg overflow-hidden divide-y divide-slate-200 bg-white">`;
 
   state.colaReconteo.forEach((entry) => {
     const item = state.catalogoMap.get(entry.codigo) || {
@@ -871,25 +989,23 @@ function renderReconteoList() {
     };
     const ubics = Array.isArray(entry.ubicaciones_ronda1) && entry.ubicaciones_ronda1.length > 0
       ? entry.ubicaciones_ronda1.join(', ')
-      : 'Sin ubicación registrada en Ronda 1';
+      : 'Sin ubicación R1';
 
     html += `
       <button
         type="button"
         data-reconteo-code="${escapeHtml(item.c)}"
-        class="w-full text-left border-2 border-red-600 bg-white active:bg-red-50 rounded-2xl p-3 space-y-1.5 shadow-sm"
+        class="w-full text-left px-2.5 py-1.5 active:bg-red-50 flex items-center justify-between gap-2"
       >
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-black bg-slate-900 text-white px-2 py-0.5 rounded">${escapeHtml(item.c)}</span>
-          <span class="text-base font-black bg-amber-300 text-slate-950 border-2 border-slate-900 px-2.5 py-0.5 rounded-lg">${escapeHtml(item.u)}</span>
+        <div class="min-w-0 flex-1">
+          <p class="text-[12px] font-bold text-slate-900 leading-tight line-clamp-2">${escapeHtml(item.d)}</p>
+          <p class="text-[10px] font-semibold text-slate-500 truncate">${escapeHtml(item.c)} · ${escapeHtml(item.u)} · <span class="text-red-700">📍 ${escapeHtml(ubics)}</span></p>
         </div>
-        <p class="text-sm font-black text-slate-900 leading-snug">${escapeHtml(item.d)}</p>
-        <p class="text-xs font-extrabold text-red-800 bg-red-50 border border-red-200 rounded-lg px-2 py-1">
-          📍 Ronda 1: ${escapeHtml(ubics)}
-        </p>
+        <span class="shrink-0 text-[10px] font-black bg-red-600 text-white px-2 py-1 rounded">R2 →</span>
       </button>`;
   });
 
+  html += '</div>';
   container.innerHTML = html;
 }
 
@@ -926,6 +1042,7 @@ function addSearchResultsMessage(params) {
     query: params.query || '',
     exactCode: params.exactCode || null,
     includeAllMaestro: Boolean(params.includeAllMaestro),
+    limit: 10,
     quantity: params.quantity !== undefined ? params.quantity : null,
     formula: params.formula || '',
     condicion: params.condicion || 'BUENO',
@@ -936,18 +1053,29 @@ function addSearchResultsMessage(params) {
   renderFeed();
 }
 
+function formatStockSistema(item, isSupervisor) {
+  if (isSupervisor && item.s2 !== undefined && item.s4 !== undefined) {
+    return `${formatQty(item.s2)}/${formatQty(item.s4)}`;
+  }
+  if (item.ss !== undefined) {
+    return formatQty(item.ss);
+  }
+  return '-';
+}
+
 function renderFeed() {
   const feed = document.getElementById('view-conteo');
   if (!feed) return;
 
   const isSupervisor = state.session && state.session.rol === 'SUPERVISOR';
+  const verStock = Boolean(state.session && state.session.ver_stock === true);
   let html = '';
 
   state.messages.forEach((msg) => {
     if (msg.type === 'user') {
       html += `
         <div class="flex justify-end">
-          <div class="max-w-[88%] rounded-2xl rounded-br-sm bg-slate-900 text-white px-3.5 py-2.5 text-sm font-bold whitespace-pre-line">
+          <div class="max-w-[90%] rounded-xl rounded-br-sm bg-slate-900 text-white px-2.5 py-1.5 text-[11.5px] font-bold whitespace-pre-line">
             ${escapeHtml(msg.text)}
           </div>
         </div>`;
@@ -959,141 +1087,131 @@ function renderFeed() {
           : 'bg-slate-100 border-slate-300 text-slate-900');
       html += `
         <div class="flex justify-start">
-          <div class="max-w-[92%] rounded-2xl rounded-bl-sm border-2 ${toneClass} px-3.5 py-2.5 text-sm font-bold whitespace-pre-line">
+          <div class="max-w-[94%] rounded-xl rounded-bl-sm border ${toneClass} px-2.5 py-1.5 text-[11.5px] font-bold whitespace-pre-line leading-snug">
             ${escapeHtml(msg.text)}
           </div>
         </div>`;
     } else if (msg.type === 'results') {
+      const currentLimit = msg.limit || 10;
       const searchRes = searchCatalog(msg.query, {
         includeAllMaestro: msg.includeAllMaestro,
         exactCode: msg.exactCode,
-        limit: 5
+        limit: currentLimit
       });
 
       const hasQty = msg.quantity !== null && !isNaN(Number(msg.quantity));
       const qtyNum = hasQty ? roundNum(Number(msg.quantity), 4) : null;
 
-      html += `<div class="space-y-2.5" data-result-msg-id="${msg.id}">`;
+      html += `<div class="space-y-1.5" data-result-msg-id="${msg.id}">`;
 
-      // Encabezado del bloque de resultados
-      const nivelLabel = msg.includeAllMaestro ? 'Todo el Maestro' : 'Nivel 1 (Prioritario)';
+      // Encabezado compacto del bloque de resultados
+      const nivelLabel = msg.includeAllMaestro ? 'Todo el Maestro' : 'Nivel 1';
+      const relaxTag = searchRes.isRelaxed ? ' · Parcial' : '';
       const headerSummary = hasQty
-        ? `Resultados para "${msg.query || msg.exactCode}" • Cantidad: ${formatQty(qtyNum)}${msg.formula ? ' (' + msg.formula + ')' : ''}`
-        : `Resultados para "${msg.query || msg.exactCode}"`;
+        ? `"${msg.query || msg.exactCode}" · Cant: ${formatQty(qtyNum)}${msg.formula ? ' (' + msg.formula + ')' : ''}`
+        : `"${msg.query || msg.exactCode}" (${searchRes.totalMatches})`;
 
       html += `
-        <div class="flex items-center justify-between gap-2 px-1">
-          <span class="text-xs font-black text-slate-700">${escapeHtml(headerSummary)}</span>
-          <span class="shrink-0 text-[11px] font-extrabold bg-slate-200 text-slate-800 px-2 py-0.5 rounded-full">${nivelLabel}</span>
+        <div class="flex items-center justify-between gap-1.5 px-0.5">
+          <span class="text-[11px] font-black text-slate-700 truncate">${escapeHtml(headerSummary)}</span>
+          <span class="shrink-0 text-[10px] font-extrabold bg-slate-200 text-slate-800 px-1.5 py-0.5 rounded">${nivelLabel}${relaxTag}</span>
         </div>`;
 
       if (searchRes.results.length === 0) {
         html += `
-          <div class="border-2 border-slate-300 bg-slate-50 rounded-2xl p-4 text-center space-y-1">
-            <p class="text-sm font-black text-slate-900">Sin coincidencias en ${nivelLabel}</p>
-            <p class="text-xs font-bold text-slate-600">
-              ${!msg.includeAllMaestro ? 'Prueba ampliar la búsqueda a todo el Maestro o registra un artículo sin código.' : 'No se encontró en el Maestro. Puedes registrarlo como artículo sin código.'}
+          <div class="border border-slate-300 bg-slate-50 rounded-lg px-3 py-2.5 text-center">
+            <p class="text-[12px] font-black text-slate-900">Sin coincidencias en ${nivelLabel}</p>
+            <p class="text-[10.5px] font-semibold text-slate-600">
+              ${!msg.includeAllMaestro ? 'Usa "Buscar en todo el Maestro" o registra un artículo sin código.' : 'Puedes registrarlo con "+ No está en catálogo".'}
             </p>
           </div>`;
       } else {
-        searchRes.results.forEach((item) => {
+        // Tabla móvil compacta de alta densidad (7 a 10 filas visibles)
+        html += `
+          <div class="border border-slate-300 rounded-lg overflow-hidden bg-white">
+            <table class="w-full table-fixed border-collapse">
+              <thead>
+                <tr class="bg-slate-100 border-b border-slate-300 text-[10px] font-extrabold uppercase tracking-wider text-slate-600">
+                  <th class="text-left px-2 py-1">Producto</th>
+                  ${verStock ? `<th class="text-right px-1.5 py-1 ${isSupervisor ? 'w-[62px]' : 'w-[48px]'}">Sist.</th>` : ''}
+                  <th class="text-right px-1.5 py-1 ${hasQty ? 'w-[104px]' : 'w-[74px]'}">Cont.</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-200">`;
+
+        searchRes.results.forEach((item, idx) => {
           const acum = state.acumuladoTienda[item.c];
-          const decMismatch = hasQty && item.dec === 0 && !Number.isInteger(qtyNum);
+          const isExactRow = idx === 0 && searchRes.topExact;
+          const isPinnedRow = state.pinned && state.pinned.item.c === item.c;
+          const rowBg = isPinnedRow
+            ? 'bg-green-50 border-l-4 border-l-green-700'
+            : (isExactRow
+              ? 'bg-blue-50/90 border-l-4 border-l-blue-700'
+              : (item.st === 0 ? 'bg-slate-50/70' : 'bg-white'));
+
+          const microParts = [item.c, item.m, item.u].filter(Boolean).join(' · ');
+          const sistText = verStock ? formatStockSistema(item, isSupervisor) : '';
+          const contText = acum ? formatQty(acum.total) : '-';
+          const contColor = acum ? 'text-green-800' : 'text-slate-400';
 
           const photoBtnHtml = item.ft === 1
-            ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" class="min-h-[42px] px-2.5 rounded-lg border-2 border-green-600 bg-green-50 active:bg-green-100 text-green-900 text-xs font-black">✓ Foto</button>`
-            : `<button type="button" data-action="take-photo" data-code="${escapeHtml(item.c)}" class="min-h-[42px] px-2.5 rounded-lg border-2 border-amber-500 bg-amber-100 active:bg-amber-200 text-amber-950 text-xs font-black">📷 Falta foto</button>`;
+            ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver foto" class="h-7 w-7 rounded border border-green-600 bg-green-50 active:bg-green-100 text-green-800 text-[11px] font-black inline-flex items-center justify-center shrink-0">✓</button>`
+            : `<button type="button" data-action="take-photo" data-code="${escapeHtml(item.c)}" title="Tomar foto" class="h-7 w-7 rounded border border-amber-500 bg-amber-100 active:bg-amber-200 text-amber-950 text-[12px] inline-flex items-center justify-center shrink-0">📷</button>`;
 
-          const priceBtnHtml = isSupervisor
-            ? `<button type="button" data-action="suggest-price" data-code="${escapeHtml(item.c)}" class="min-h-[42px] min-w-[42px] px-2 rounded-lg bg-slate-900 active:bg-slate-700 text-amber-300 text-xs font-black">S/</button>`
+          const quickSaveBtnHtml = hasQty
+            ? `<button type="button" data-action="quick-save-card" data-msg-id="${msg.id}" data-code="${escapeHtml(item.c)}" title="Guardar directo" class="h-7 px-1.5 rounded bg-green-700 active:bg-green-800 text-white text-[10.5px] font-black tabular-nums shrink-0">✓${escapeHtml(formatQty(qtyNum))}</button>`
             : '';
 
-          let actionButtonsHtml = '';
-          if (hasQty) {
-            const totalConPrevio = acum ? roundNum(acum.total + qtyNum, 4) : qtyNum;
-            const labelGuardar = acum
-              ? `+ Adicionar ${formatQty(qtyNum)} (Total: ${formatQty(totalConPrevio)})`
-              : `✓ Guardar ${formatQty(qtyNum)} ${item.u}`;
+          const priceTagHtml = isSupervisor
+            ? `<button type="button" data-action="suggest-price" data-code="${escapeHtml(item.c)}" class="ml-1 px-1 py-0 rounded bg-slate-900 text-amber-300 text-[9.5px] font-black">S/</button>`
+            : '';
 
-            actionButtonsHtml = `
-              <div class="grid grid-cols-12 gap-1.5 pt-1">
-                <button
-                  type="button"
-                  data-action="quick-save-card"
-                  data-msg-id="${msg.id}"
-                  data-code="${escapeHtml(item.c)}"
-                  class="col-span-8 min-h-[50px] px-3 rounded-xl bg-green-700 active:bg-green-800 text-white text-sm font-black leading-tight"
-                >
-                  ${escapeHtml(labelGuardar)}
-                </button>
-                <button
-                  type="button"
-                  data-action="pin-with-qty"
-                  data-msg-id="${msg.id}"
-                  data-code="${escapeHtml(item.c)}"
-                  class="col-span-4 min-h-[50px] px-2 rounded-xl border-2 border-slate-900 bg-white active:bg-slate-200 text-slate-900 text-xs font-black leading-tight"
-                >
-                  + Sumar más
-                </button>
-              </div>`;
-          } else {
-            actionButtonsHtml = `
-              <button
-                type="button"
-                data-action="pin-card"
-                data-code="${escapeHtml(item.c)}"
-                class="w-full min-h-[48px] mt-1 rounded-xl bg-slate-900 active:bg-slate-700 text-white text-sm font-black"
-              >
-                Contar este producto →
-              </button>`;
-          }
+          const rowAction = hasQty ? 'pin-with-qty' : 'pin-card';
 
           html += `
-            <article class="border-2 ${item.st === 0 ? 'border-slate-400 bg-slate-50/70' : 'border-slate-900 bg-white'} rounded-2xl p-3 space-y-2 shadow-sm">
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0 flex-1 space-y-1">
-                  <div class="flex items-center gap-1.5 flex-wrap">
-                    <span class="text-xs font-black bg-slate-900 text-white px-2 py-0.5 rounded">${escapeHtml(item.c)}</span>
-                    ${item.a === 0 ? '<span class="text-[11px] font-black bg-red-600 text-white px-2 py-0.5 rounded">INACTIVO</span>' : ''}
-                    ${item.st === 0 ? '<span class="text-[11px] font-extrabold bg-slate-200 text-slate-800 border border-slate-400 px-2 py-0.5 rounded">Respaldo Maestro</span>' : ''}
-                  </div>
-                  <h3 class="text-sm font-black text-slate-900 leading-snug">${escapeHtml(item.d)}</h3>
-                </div>
-                <div class="shrink-0 text-center">
-                  <span class="inline-block text-lg font-black bg-amber-300 text-slate-950 border-2 border-slate-900 px-3 py-1 rounded-xl leading-none">
-                    ${escapeHtml(item.u)}
-                  </span>
-                </div>
-              </div>
-
-              <div class="flex items-center justify-between gap-2 flex-wrap">
-                <div class="flex items-center gap-1.5 flex-wrap">
-                  ${item.m ? `<span class="text-[11px] font-extrabold bg-blue-50 text-blue-900 border border-blue-300 px-2 py-0.5 rounded">${escapeHtml(item.m)}</span>` : ''}
-                  ${item.f ? `<span class="text-[11px] font-extrabold bg-slate-100 text-slate-800 border border-slate-300 px-2 py-0.5 rounded">${escapeHtml(item.f)}</span>` : ''}
-                </div>
-                <div class="flex items-center gap-1.5">
-                  ${photoBtnHtml}
-                  ${priceBtnHtml}
-                </div>
-              </div>
-
-              ${acum ? `
-                <div class="bg-amber-50 border-2 border-amber-400 rounded-xl px-2.5 py-1.5 text-xs font-extrabold text-amber-950">
-                  ⚠ Ya contado: ${formatQty(acum.total)} ${escapeHtml(item.u)} en [${escapeHtml((acum.ubicaciones || []).join(', ') || 'Tienda')}]
-                </div>` : ''}
-
-              ${decMismatch ? `
-                <div class="bg-red-50 border-2 border-red-400 rounded-xl px-2.5 py-1.5 text-xs font-extrabold text-red-900">
-                  ⚠ Unidad ${escapeHtml(item.u)} solo admite enteros (dec=0). Revisa la cantidad ${formatQty(qtyNum)}.
-                </div>` : ''}
-
-              ${actionButtonsHtml}
-            </article>`;
+                <tr data-action="${rowAction}" data-msg-id="${msg.id}" data-code="${escapeHtml(item.c)}" class="${rowBg} active:bg-slate-100 cursor-pointer">
+                  <td class="px-2 py-1 align-middle">
+                    <div class="text-[12px] leading-[1.2] font-bold text-slate-900 line-clamp-2">
+                      ${isExactRow ? '<span class="text-blue-700 font-black mr-0.5">★</span>' : ''}${escapeHtml(item.d)}
+                    </div>
+                    <div class="text-[10px] leading-[1.2] font-semibold text-slate-500 truncate mt-0.5 flex items-center gap-1">
+                      <span class="truncate">${escapeHtml(microParts)}</span>
+                      ${item.a === 0 ? '<span class="shrink-0 bg-red-600 text-white px-1 rounded text-[9px] font-black">INACT</span>' : ''}
+                      ${item.st === 0 ? '<span class="shrink-0 bg-slate-200 text-slate-700 px-1 rounded text-[9px] font-extrabold">M</span>' : ''}
+                      ${priceTagHtml}
+                    </div>
+                  </td>
+                  ${verStock ? `<td class="px-1.5 py-1 text-right align-middle text-[11.5px] font-semibold text-slate-400 tabular-nums whitespace-nowrap">${escapeHtml(sistText)}</td>` : ''}
+                  <td class="px-1.5 py-1 text-right align-middle">
+                    <div class="flex items-center justify-end gap-1">
+                      ${quickSaveBtnHtml}
+                      <span class="text-[12px] font-black ${contColor} tabular-nums min-w-[18px] text-right">${escapeHtml(contText)}</span>
+                      ${photoBtnHtml}
+                    </div>
+                  </td>
+                </tr>`;
         });
+
+        html += `
+              </tbody>
+            </table>
+          </div>`;
       }
 
-      // Botón Nivel 2 ("Buscar en todo el Maestro") + Botón de escape ("+ No está en catálogo")
-      html += `<div class="space-y-2 pt-1">`;
+      // Controles compactos al pie: Ver más + Buscar en todo el Maestro + No está en catálogo
+      const remaining = searchRes.totalMatches - searchRes.results.length;
+      html += `<div class="flex flex-wrap items-center gap-1.5 pt-0.5">`;
+      if (remaining > 0) {
+        html += `
+          <button
+            type="button"
+            data-action="show-more"
+            data-msg-id="${msg.id}"
+            class="h-8 px-2.5 rounded-lg border border-slate-400 bg-white active:bg-slate-100 text-slate-800 text-[11px] font-extrabold"
+          >
+            Ver más (+${remaining})
+          </button>`;
+      }
       if (!msg.includeAllMaestro) {
         const extraLabel = searchRes.hiddenMaestroCount > 0
           ? ` (+${searchRes.hiddenMaestroCount})`
@@ -1103,7 +1221,7 @@ function renderFeed() {
             type="button"
             data-action="expand-maestro"
             data-msg-id="${msg.id}"
-            class="w-full min-h-[48px] rounded-xl border-2 border-blue-700 bg-blue-50 active:bg-blue-100 text-blue-900 text-sm font-black"
+            class="flex-1 min-w-[155px] h-8 px-2.5 rounded-lg border border-blue-700 bg-blue-50 active:bg-blue-100 text-blue-900 text-[11px] font-black"
           >
             🔍 Buscar en todo el Maestro${extraLabel}
           </button>`;
@@ -1114,9 +1232,9 @@ function renderFeed() {
           data-action="open-sin-codigo"
           data-query="${escapeHtml(msg.query || '')}"
           data-qty="${hasQty ? escapeHtml(String(qtyNum)) : ''}"
-          class="w-full min-h-[48px] rounded-xl border-2 border-dashed border-slate-500 bg-white active:bg-slate-100 text-slate-800 text-sm font-black"
+          class="h-8 px-2.5 rounded-lg border border-dashed border-slate-500 bg-white active:bg-slate-100 text-slate-700 text-[11px] font-black"
         >
-          + No está en catálogo
+          + Sin código
         </button>
       </div>`;
 
@@ -1259,9 +1377,17 @@ function renderPinnedPanel() {
   // Metadatos del producto
   document.getElementById('pinned-codigo').textContent = item.c;
   document.getElementById('pinned-unidad').textContent = item.u;
-  document.getElementById('pinned-dec-badge').textContent = item.dec === 1 ? 'Decimales ✓' : 'Solo enteros';
+  document.getElementById('pinned-dec-badge').textContent = item.dec === 1 ? 'Dec ✓' : 'Enteros';
   document.getElementById('pinned-desc').textContent = item.d;
-  document.getElementById('pinned-meta').textContent = [item.m, item.f].filter(Boolean).join(' • ');
+  document.getElementById('pinned-meta').textContent = [item.m, item.f].filter(Boolean).join(' · ');
+
+  const stockBadge = document.getElementById('pinned-stock-badge');
+  if (state.session && state.session.ver_stock === true) {
+    stockBadge.textContent = 'Sist: ' + formatStockSistema(item, isSupervisor);
+    stockBadge.classList.remove('hidden');
+  } else {
+    stockBadge.classList.add('hidden');
+  }
 
   const inactivoBadge = document.getElementById('pinned-inactivo-badge');
   if (item.a === 0) inactivoBadge.classList.remove('hidden');
@@ -1271,10 +1397,10 @@ function renderPinnedPanel() {
   const photoBtn = document.getElementById('btn-pinned-photo');
   if (item.ft === 1) {
     photoBtn.textContent = '✓ Foto';
-    photoBtn.className = 'min-h-[44px] px-2.5 rounded-lg border-2 border-green-600 bg-white text-green-900 text-xs font-black flex items-center justify-center';
+    photoBtn.className = 'h-8 px-2 rounded border border-green-600 bg-white text-green-900 text-[10.5px] font-black flex items-center justify-center';
   } else {
-    photoBtn.textContent = '📷 Falta foto';
-    photoBtn.className = 'min-h-[44px] px-2.5 rounded-lg border-2 border-amber-500 bg-amber-100 text-amber-950 text-xs font-black flex items-center justify-center';
+    photoBtn.textContent = '📷 Foto';
+    photoBtn.className = 'h-8 px-2 rounded border border-amber-500 bg-amber-100 text-amber-950 text-[10.5px] font-black flex items-center justify-center';
   }
 
   // Botón S/ solo supervisor
@@ -1298,16 +1424,16 @@ function renderPinnedPanel() {
       const activeStyle = val === 'BUENO'
         ? 'bg-green-700 border-green-900 text-white'
         : 'bg-amber-600 border-amber-900 text-white';
-      btn.className = `cond-btn min-h-[40px] rounded-lg border-2 text-xs font-black ${activeStyle}`;
+      btn.className = `cond-btn h-7 rounded border text-[10.5px] font-black ${activeStyle}`;
     } else {
-      btn.className = 'cond-btn min-h-[40px] rounded-lg border-2 border-slate-300 bg-white text-slate-800 text-xs font-black';
+      btn.className = 'cond-btn h-7 rounded border border-slate-300 bg-white text-slate-800 text-[10.5px] font-black';
     }
   });
 
   // Píldoras de parciales tocables para eliminar una por una
   const partialsEl = document.getElementById('pinned-partials');
   if (partials.length === 0 && !draft) {
-    partialsEl.innerHTML = '<span class="text-xs font-bold text-slate-400">Dicta cantidad o toca 123...</span>';
+    partialsEl.innerHTML = '<span class="text-[11px] font-semibold text-slate-400">Dicta cantidad o toca 123...</span>';
   } else {
     let pHtml = '';
     partials.forEach((p) => {
@@ -1315,18 +1441,18 @@ function renderPinnedPanel() {
       const chipColor = p.value >= 0
         ? 'bg-green-100 border-green-600 text-green-950'
         : 'bg-red-100 border-red-500 text-red-950';
-      const label = `${sign} ${formatQty(Math.abs(p.value))}${p.formula ? ' (' + p.formula + ')' : ''} ×`;
+      const label = `${sign}${formatQty(Math.abs(p.value))}${p.formula ? ' (' + p.formula + ')' : ''} ×`;
       pHtml += `
         <button
           type="button"
           data-remove-partial="${escapeHtml(p.id)}"
-          class="min-h-[34px] px-2.5 rounded-full border-2 ${chipColor} text-xs font-black active:scale-95"
+          class="h-6 px-2 rounded-full border ${chipColor} text-[11px] font-black active:scale-95"
         >
           ${escapeHtml(label)}
         </button>`;
     });
     if (draft) {
-      pHtml += `<span class="min-h-[34px] px-2.5 rounded-full border-2 border-dashed border-blue-600 bg-blue-50 text-blue-900 text-xs font-black inline-flex items-center">+ ${escapeHtml(draft)}</span>`;
+      pHtml += `<span class="h-6 px-2 rounded-full border border-dashed border-blue-600 bg-blue-50 text-blue-900 text-[11px] font-black inline-flex items-center">+${escapeHtml(draft)}</span>`;
     }
     partialsEl.innerHTML = pHtml;
   }
@@ -1646,15 +1772,15 @@ function updatePttButtonUI() {
   const label = document.getElementById('ptt-label');
 
   if (state.isRecording) {
-    btn.className = 'flex-1 min-h-[58px] px-4 rounded-xl bg-red-600 text-white text-base font-black tracking-wide flex items-center justify-center gap-2 shadow-sm ptt-recording';
+    btn.className = 'flex-1 h-11 px-3 rounded-lg bg-red-600 text-white text-[12.5px] font-black tracking-wide flex items-center justify-center gap-1.5 shadow-sm ptt-recording';
     icon.textContent = '🔴';
     label.textContent = 'GRABANDO... SUELTA O TOCA';
   } else if (state.isInterpreting) {
-    btn.className = 'flex-1 min-h-[58px] px-4 rounded-xl bg-slate-700 text-white text-base font-black tracking-wide flex items-center justify-center gap-2';
+    btn.className = 'flex-1 h-11 px-3 rounded-lg bg-slate-700 text-white text-[12.5px] font-black tracking-wide flex items-center justify-center gap-1.5';
     icon.textContent = '⏳';
     label.textContent = 'INTERPRETANDO CON IA...';
   } else {
-    btn.className = 'flex-1 min-h-[58px] px-4 rounded-xl bg-blue-700 active:bg-blue-800 text-white text-base font-black tracking-wide flex items-center justify-center gap-2 shadow-sm';
+    btn.className = 'flex-1 h-11 px-3 rounded-lg bg-blue-700 active:bg-blue-800 text-white text-[12.5px] font-black tracking-wide flex items-center justify-center gap-1.5 shadow-sm';
     icon.textContent = '🎤';
     label.textContent = state.pinned ? 'DICTAR CANTIDAD / CONFIRMAR' : 'MANTÉN O TOCA PARA HABLAR';
   }
@@ -2381,6 +2507,15 @@ function bindEvents() {
         }).finally(() => {
           btn.disabled = false;
         });
+      }
+      return;
+    }
+
+    if (action === 'show-more') {
+      const msg = state.messages.find((m) => m.id === msgId);
+      if (msg) {
+        msg.limit = (msg.limit || 10) + 10;
+        renderFeed();
       }
       return;
     }
