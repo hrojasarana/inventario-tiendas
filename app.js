@@ -299,13 +299,13 @@ function playBeep(type) {
       osc.start(now);
       osc.stop(now + 0.16);
     }
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function vibrate(pattern) {
   try {
     if (navigator.vibrate) navigator.vibrate(pattern);
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function generateUUID() {
@@ -1423,7 +1423,7 @@ function saveTxQueue() {
   try {
     state.txQueue = deduplicateTxQueue(state.txQueue);
     localStorage.setItem(STORAGE_KEYS.TX_QUEUE, JSON.stringify(state.txQueue));
-  } catch (_) {}
+  } catch (_) { }
   updateSyncStatusUI();
 }
 
@@ -3065,13 +3065,13 @@ function setActiveCatalogFilter(nextFilter, options = {}) {
       // Cerrar foco de cualquier input/select/botón para dejar listas las flechas ↑/↓ desde la fila 0 sin mouse
       const activeEl = document.activeElement;
       if (activeEl && activeEl !== document.body && typeof activeEl.blur === 'function') {
-        try { activeEl.blur(); } catch (_) {}
+        try { activeEl.blur(); } catch (_) { }
       }
       const container = document.getElementById('view-conteo');
       const scrollBox = container ? container.querySelector('.catalog-table-scroll') : null;
       if (scrollBox) {
         scrollBox.scrollTop = 0;
-        try { scrollBox.focus({ preventScroll: true }); } catch (_) {}
+        try { scrollBox.focus({ preventScroll: true }); } catch (_) { }
       }
       if (state.lastRenderedResults.length > 0) {
         state.activeSearchIndex = 0;
@@ -3091,7 +3091,7 @@ function setActiveCatalogFilter(nextFilter, options = {}) {
       if (activeEl && activeEl !== searchEl && activeEl !== qtyEl && (activeEl.tagName === 'BUTTON' || activeEl.tagName === 'SELECT')) {
         const scrollBox = document.querySelector('#view-conteo .catalog-table-scroll');
         if (scrollBox) {
-          try { scrollBox.focus({ preventScroll: true }); } catch (_) {}
+          try { scrollBox.focus({ preventScroll: true }); } catch (_) { }
         }
       }
     }
@@ -3327,7 +3327,7 @@ function focusSearchInputOnDesktop(selectAll = false) {
       try {
         searchEl.select();
         searchEl.setSelectionRange(0, searchEl.value.length);
-      } catch (_) {}
+      } catch (_) { }
     }
   };
   applyFocus();
@@ -3342,7 +3342,7 @@ function focusPinnedQtyInputOnDesktop() {
     if (!qtyInput) return;
     qtyInput.focus();
     const len = qtyInput.value.length;
-    try { qtyInput.setSelectionRange(0, len); } catch (_) {}
+    try { qtyInput.setSelectionRange(0, len); } catch (_) { }
   });
 }
 
@@ -3390,7 +3390,7 @@ function navigateTableByKeyboard(delta) {
     if (activeEl && activeEl !== searchEl && activeEl !== qtyEl && activeEl.tagName === 'BUTTON') {
       const scrollBox = container.querySelector('.catalog-table-scroll');
       if (scrollBox) {
-        try { scrollBox.focus({ preventScroll: true }); } catch (_) {}
+        try { scrollBox.focus({ preventScroll: true }); } catch (_) { }
       }
     }
   }
@@ -3945,7 +3945,7 @@ function syncPinnedNotaUI(focusInput = false) {
     requestAnimationFrame(() => {
       inputEl.focus();
       const len = inputEl.value.length;
-      try { inputEl.setSelectionRange(len, len); } catch (_) {}
+      try { inputEl.setSelectionRange(len, len); } catch (_) { }
     });
   }
 }
@@ -4031,7 +4031,7 @@ function syncPinnedPrecioUI(focusInput = false) {
     requestAnimationFrame(() => {
       inputEl.focus();
       const len = inputEl.value.length;
-      try { inputEl.setSelectionRange(0, len); } catch (_) {}
+      try { inputEl.setSelectionRange(0, len); } catch (_) { }
     });
   }
 }
@@ -4132,7 +4132,7 @@ function syncKeypadAndInputMode(options = {}) {
       requestAnimationFrame(() => {
         qtyInput.focus();
         const len = qtyInput.value.length;
-        try { qtyInput.setSelectionRange(0, len); } catch (_) {}
+        try { qtyInput.setSelectionRange(0, len); } catch (_) { }
       });
     }
   } else {
@@ -4154,7 +4154,7 @@ function syncKeypadAndInputMode(options = {}) {
         requestAnimationFrame(() => {
           qtyInput.focus();
           const len = qtyInput.value.length;
-          try { qtyInput.setSelectionRange(len, len); } catch (_) {}
+          try { qtyInput.setSelectionRange(len, len); } catch (_) { }
         });
       }
     }
@@ -5435,10 +5435,10 @@ function startEditCountEntry(entry) {
   const targetTxKey = String(entry.client_tx_id || entry.uuid || '').trim();
   const localTx = targetTxKey
     ? state.txQueue.find((q) => {
-        const qTx = String(q.client_tx_id || '').trim();
-        const qUid = String(q.uuid || '').trim();
-        return (qTx && qTx === targetTxKey) || (qUid && qUid === targetTxKey);
-      })
+      const qTx = String(q.client_tx_id || '').trim();
+      const qUid = String(q.uuid || '').trim();
+      return (qTx && qTx === targetTxKey) || (qUid && qUid === targetTxKey);
+    })
     : null;
 
   if (!localTx && !canUserEditHistoryItem(entry, false)) return;
@@ -5563,10 +5563,10 @@ async function executeSoloAnularEntry(entry, triggerBtn = null) {
   const targetTxKey = String(entry.client_tx_id || entry.uuid || '').trim();
   const localTx = targetTxKey
     ? state.txQueue.find((q) => {
-        const qTx = String(q.client_tx_id || '').trim();
-        const qUid = String(q.uuid || '').trim();
-        return (qTx && qTx === targetTxKey) || (qUid && qUid === targetTxKey);
-      })
+      const qTx = String(q.client_tx_id || '').trim();
+      const qUid = String(q.uuid || '').trim();
+      return (qTx && qTx === targetTxKey) || (qUid && qUid === targetTxKey);
+    })
     : null;
 
   if (localTx) {
@@ -6392,8 +6392,8 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true, tipoInfo
       const fotoCellHtml = isCompacto
         ? ''
         : (thumb160
-            ? `<td class="rpt-foto-cell"><div class="rpt-thumb"><img src="${escapeHtml(thumb160)}" alt="" onerror="this.parentNode.outerHTML='<div class=&quot;rpt-thumb-ph&quot;>▫</div>';"></div></td>`
-            : '<td class="rpt-foto-cell"><div class="rpt-thumb-ph">▫</div></td>');
+          ? `<td class="rpt-foto-cell"><div class="rpt-thumb"><img src="${escapeHtml(thumb160)}" alt="" onerror="this.parentNode.outerHTML='<div class=&quot;rpt-thumb-ph&quot;>▫</div>';"></div></td>`
+          : '<td class="rpt-foto-cell"><div class="rpt-thumb-ph">▫</div></td>');
 
       const famFmt = formatFamilia(p.familia);
       const marcaFam = [
@@ -6772,7 +6772,7 @@ async function openCatalogoMovilTab() {
     try { reportData = await loadInformePreview(); } finally { setInformeExportButtonsBusy(false); }
   }
   if (!reportData) {
-    if (tab && !tab.closed) try { tab.close(); } catch (_) {}
+    if (tab && !tab.closed) try { tab.close(); } catch (_) { }
     showInformeError('No se pudo cargar el catálogo. Verifica tu conexión.', false);
     return;
   }
@@ -6848,7 +6848,7 @@ async function exportInformePdfPrint(tipoInforme = 'consolidado') {
 
   if (!reportData) {
     if (pdfTab && !pdfTab.closed) {
-      try { pdfTab.close(); } catch (_) {}
+      try { pdfTab.close(); } catch (_) { }
     }
     showInformeError('No se pudo cargar los datos para generar el PDF.', true);
     return;
@@ -7836,7 +7836,7 @@ function bindEvents() {
 
 async function initApp() {
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker.register('./sw.js').catch(() => { });
   }
 
   state.deviceId = getOrCreateDeviceId();
@@ -7864,7 +7864,7 @@ async function initApp() {
   try {
     const savedZonas = JSON.parse(localStorage.getItem(STORAGE_KEYS.ZONAS) || 'null');
     if (Array.isArray(savedZonas) && savedZonas.length > 0) state.zonas = savedZonas;
-  } catch (_) {}
+  } catch (_) { }
 
   state.zonaActiva = localStorage.getItem(STORAGE_KEYS.ZONA_ACTIVA) || state.zonas[0];
   if (!state.zonas.includes(state.zonaActiva)) state.zonas.push(state.zonaActiva);

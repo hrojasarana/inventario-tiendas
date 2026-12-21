@@ -1,8 +1,10 @@
 <!DOCTYPE html>
 <html lang="es-PE">
+
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#1D4ED8">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -10,6 +12,7 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="stylesheet" href="./styles.css?v=13">
 </head>
+
 <body>
 
   <!-- Input oculto de cámara para fotos colaborativas y artículos sin código -->
@@ -32,13 +35,8 @@
           <label for="login-api-url" class="field-label">URL Web App (Apps Script)</label>
           <button type="button" id="btn-toggle-url" class="link-btn hidden">Cambiar URL</button>
         </div>
-        <input
-          id="login-api-url"
-          type="url"
-          placeholder="https://script.google.com/macros/s/.../exec"
-          autocomplete="off"
-          class="input-control"
-        >
+        <input id="login-api-url" type="url" placeholder="https://script.google.com/macros/s/.../exec"
+          autocomplete="off" class="input-control">
         <p id="login-url-saved" class="url-saved-text truncate hidden"></p>
       </div>
 
@@ -48,37 +46,18 @@
           <label for="login-device-alias" class="field-label">Nombre / Alias de equipo</label>
           <span id="login-device-id" class="field-meta tabular-nums">DEV-000000</span>
         </div>
-        <input
-          id="login-device-alias"
-          type="text"
-          maxlength="24"
-          placeholder="Ej. CEL-T2-01, PC-MOSTRADOR"
-          autocomplete="off"
-          class="input-control"
-        >
+        <input id="login-device-alias" type="text" maxlength="24" placeholder="Ej. CEL-T2-01, PC-MOSTRADOR"
+          autocomplete="off" class="input-control">
       </div>
 
       <!-- Clave / PIN alfanumérico (4 a 16 caracteres) -->
       <div class="field-group">
         <label for="login-pin" class="field-label">Clave / PIN de acceso (4 a 16 caracteres)</label>
         <div class="input-pin-row">
-          <input
-            id="login-pin"
-            type="password"
-            minlength="4"
-            maxlength="16"
-            autocomplete="current-password"
-            autocapitalize="off"
-            spellcheck="false"
-            placeholder="Ingresa tu clave o PIN"
-            class="input-control input-pin"
-          >
-          <button
-            type="button"
-            id="btn-toggle-pin"
-            aria-label="Mostrar u ocultar clave"
-            class="icon-square-btn"
-          >
+          <input id="login-pin" type="password" minlength="4" maxlength="16" autocomplete="current-password"
+            autocapitalize="off" spellcheck="false" placeholder="Ingresa tu clave o PIN"
+            class="input-control input-pin">
+          <button type="button" id="btn-toggle-pin" aria-label="Mostrar u ocultar clave" class="icon-square-btn">
             👁
           </button>
         </div>
@@ -110,19 +89,11 @@
             <span id="header-bloque-badge" class="bloque-pill">SIN BLOQUE</span>
           </div>
           <div class="header-sub-row">
-            <button
-              type="button"
-              id="btn-open-perfil"
-              title="Editar alias de equipo / perfil"
-              class="perfil-link truncate"
-            >
+            <button type="button" id="btn-open-perfil" title="Editar alias de equipo / perfil"
+              class="perfil-link truncate">
               <span id="header-user-label">Operador</span> · <span id="header-device-alias">CEL</span>
             </button>
-            <select
-              id="supervisor-store-select"
-              class="sup-select hidden"
-              aria-label="Seleccionar almacén"
-            >
+            <select id="supervisor-store-select" class="sup-select hidden" aria-label="Seleccionar almacén">
               <option value="TIENDA_2_FERRETERIA">T2</option>
               <option value="TIENDA_4_PERFILES">T4</option>
               <option value="SUPERVISOR">Todas</option>
@@ -131,39 +102,21 @@
         </div>
 
         <div class="header-actions">
-          <button
-            type="button"
-            id="btn-sync-status"
-            title="Estado de envío (tocar para reintentar)"
-            class="header-btn tabular-nums"
-          >
+          <button type="button" id="btn-sync-status" title="Estado de envío (tocar para reintentar)"
+            class="header-btn tabular-nums">
             <span id="sync-status-text">🟢 Al día</span>
           </button>
-          <button
-            type="button"
-            id="btn-refresh-avance"
+          <button type="button" id="btn-refresh-avance"
             title="Sincronizar con Sheet: guardar pendientes y actualizar catálogo, precios, fotos y conteos"
-            aria-label="Sincronizar con Sheet"
-            class="header-btn header-btn-sync"
-          >
+            aria-label="Sincronizar con Sheet" class="header-btn header-btn-sync">
             <span id="sync-refresh-icon" class="sync-refresh-icon" aria-hidden="true">↻</span>
             <span id="sync-refresh-label" class="header-btn-sync-label">Sincronizar</span>
           </button>
-          <button
-            type="button"
-            id="btn-open-informe"
-            title="Informe del día (Exportar Excel / PDF)"
-            class="header-btn"
-          >
+          <button type="button" id="btn-open-informe" title="Informe del día (Exportar Excel / PDF)" class="header-btn">
             <span aria-hidden="true">📊</span>
             <span class="header-btn-label">Informe</span>
           </button>
-          <button
-            type="button"
-            id="btn-logout"
-            title="Cerrar sesión"
-            class="header-btn"
-          >
+          <button type="button" id="btn-logout" title="Cerrar sesión" class="header-btn">
             Salir
           </button>
         </div>
@@ -196,12 +149,8 @@
               <kbd class="kbd-hint">F9</kbd>
             </button>
           </div>
-          <button
-            type="button"
-            id="btn-queue-pill"
-            title="Conteos guardados en cola local pendientes de confirmar"
-            class="queue-inline-badge tabular-nums hidden"
-          >
+          <button type="button" id="btn-queue-pill" title="Conteos guardados en cola local pendientes de confirmar"
+            class="queue-inline-badge tabular-nums hidden">
             ⏳ 0 en cola
           </button>
         </div>
@@ -247,30 +196,18 @@
           <div class="search-dock-inner">
             <div class="search-bar-row">
               <div class="search-input-wrap">
-                <input
-                  id="search-input"
-                  type="text"
-                  placeholder="Buscar o '15 fierro 1/2', medida (3/4, #16) o código..."
-                  autocomplete="off"
-                  class="search-input"
-                >
+                <input id="search-input" type="text"
+                  placeholder="Buscar o '15 fierro 1/2', medida (3/4, #16) o código..." autocomplete="off"
+                  class="search-input">
                 <kbd id="search-kbd-hint" class="kbd-hint kbd-hint--search">F1</kbd>
-                <button
-                  type="button"
-                  id="btn-clear-search"
-                  class="search-clear-btn hidden"
-                  aria-label="Limpiar búsqueda"
-                >
+                <button type="button" id="btn-clear-search" class="search-clear-btn hidden"
+                  aria-label="Limpiar búsqueda">
                   ✕
                 </button>
               </div>
               <button type="button" id="btn-text-search" class="btn-search-go">Buscar</button>
-              <button
-                type="button"
-                id="btn-voice-ia"
-                title="Dictar con Voz IA (16 kbps mono · Gemini)"
-                class="btn-voice-ia no-select"
-              >
+              <button type="button" id="btn-voice-ia" title="Dictar con Voz IA (16 kbps mono · Gemini)"
+                class="btn-voice-ia no-select">
                 <span id="voice-ia-icon">🎙</span>
                 <span id="voice-ia-label">Voz IA</span>
               </button>
@@ -308,28 +245,17 @@
             </div>
 
             <div class="detail-top-actions">
-              <button type="button" id="btn-pinned-photo" class="icon-pill-btn" title="Foto del producto">📷 Foto</button>
+              <button type="button" id="btn-pinned-photo" class="icon-pill-btn" title="Foto del producto">📷
+                Foto</button>
               <button type="button" id="btn-unpin" class="btn-close-panel" title="Cerrar panel (Esc)">×</button>
             </div>
           </div>
 
           <div class="detail-product-row">
-            <button
-              type="button"
-              id="btn-pinned-thumb"
-              class="detail-thumb-btn hidden"
-              title="Ver foto ampliada"
-              aria-label="Ver foto ampliada del producto"
-            >
-              <img
-                id="pinned-thumb-img"
-                class="detail-thumb-img"
-                alt=""
-                width="46"
-                height="46"
-                loading="lazy"
-                decoding="async"
-              >
+            <button type="button" id="btn-pinned-thumb" class="detail-thumb-btn hidden" title="Ver foto ampliada"
+              aria-label="Ver foto ampliada del producto">
+              <img id="pinned-thumb-img" class="detail-thumb-img" alt="" width="46" height="46" loading="lazy"
+                decoding="async">
             </button>
             <div class="detail-product-text">
               <p id="pinned-desc" class="detail-desc line-clamp-2"></p>
@@ -344,16 +270,8 @@
 
             <!-- Entrada de cantidad / expresión aritmética segura (25, 5*12+4, 10+8) -->
             <div class="qty-entry-box">
-              <input
-                id="pinned-qty-input"
-                type="text"
-                inputmode="text"
-                autocomplete="off"
-                autocorrect="off"
-                spellcheck="false"
-                placeholder="Cantidad o cálculo (ej. 25, 5*12+4)"
-                class="qty-input"
-              >
+              <input id="pinned-qty-input" type="text" inputmode="text" autocomplete="off" autocorrect="off"
+                spellcheck="false" placeholder="Cantidad o cálculo (ej. 25, 5*12+4)" class="qty-input">
               <div class="qty-total-preview">
                 <div class="qty-total-label">TOTAL</div>
                 <div id="pinned-total-display" class="qty-total-value">0</div>
@@ -384,54 +302,47 @@
             <!-- Acciones de captura: un único Guardar (solo si 123 está cerrado), Voz IA, Nota, S/ Precio y Toggle 123 / ⌨ -->
             <div id="capture-actions-row" class="capture-actions-row no-select">
               <button type="button" id="btn-panel-save" class="btn-capture-save">✓ Guardar 0</button>
-              <button type="button" id="btn-panel-ia" class="btn-capture-tool btn-capture-ia" title="Dictar cantidad con Voz IA">
+              <button type="button" id="btn-panel-ia" class="btn-capture-tool btn-capture-ia"
+                title="Dictar cantidad con Voz IA">
                 <span id="panel-ia-icon">🎙</span>
                 <span id="panel-ia-label">Voz IA</span>
               </button>
-              <button type="button" id="btn-panel-nota" class="btn-capture-tool btn-capture-nota" title="Agregar observación opcional">
+              <button type="button" id="btn-panel-nota" class="btn-capture-tool btn-capture-nota"
+                title="Agregar observación opcional">
                 <span aria-hidden="true">📝</span>
                 <span>Nota</span>
                 <span id="panel-nota-dot" class="nota-indicator-dot hidden" aria-hidden="true"></span>
               </button>
-              <button type="button" id="btn-panel-precio" class="btn-capture-tool btn-capture-precio tabular-nums" title="Consultar o editar precio de venta de tienda">
+              <button type="button" id="btn-panel-precio" class="btn-capture-tool btn-capture-precio tabular-nums"
+                title="Consultar o editar precio de venta de tienda">
                 <span id="panel-precio-label">S/ Precio</span>
                 <span id="panel-precio-dot" class="nota-indicator-dot hidden" aria-hidden="true"></span>
               </button>
-              <button type="button" id="btn-toggle-keypad" class="btn-capture-tool" title="Mostrar u ocultar teclado numérico 123">123</button>
+              <button type="button" id="btn-toggle-keypad" class="btn-capture-tool"
+                title="Mostrar u ocultar teclado numérico 123">123</button>
             </div>
 
             <!-- Input compacto colapsable de 1 línea para Precio de Venta por Tienda (S/) -->
             <div id="pinned-precio-box" class="precio-collapse-box hidden">
               <span id="pinned-precio-store-label" class="precio-store-label">Precio T2</span>
-              <div id="pinned-precio-sup-switch" class="precio-sup-switch no-select hidden" role="group" aria-label="Elegir tienda para precio">
-                <button type="button" data-price-store="TIENDA_2_FERRETERIA" class="precio-sup-chip is-active">T2</button>
+              <div id="pinned-precio-sup-switch" class="precio-sup-switch no-select hidden" role="group"
+                aria-label="Elegir tienda para precio">
+                <button type="button" data-price-store="TIENDA_2_FERRETERIA"
+                  class="precio-sup-chip is-active">T2</button>
                 <button type="button" data-price-store="TIENDA_4_PERFILES" class="precio-sup-chip">T4</button>
               </div>
               <div class="precio-input-wrap">
                 <span class="precio-prefix">S/</span>
-                <input
-                  id="pinned-precio-input"
-                  type="text"
-                  inputmode="decimal"
-                  maxlength="12"
-                  autocomplete="off"
-                  placeholder="0.00"
-                  class="precio-slim-input tabular-nums"
-                >
+                <input id="pinned-precio-input" type="text" inputmode="decimal" maxlength="12" autocomplete="off"
+                  placeholder="0.00" class="precio-slim-input tabular-nums">
               </div>
               <button type="button" id="btn-save-inline-precio" class="btn-save-precio-inline">Guardar S/</button>
             </div>
 
             <!-- Input delgado colapsable de 1 línea para observación opcional -->
             <div id="pinned-nota-box" class="nota-collapse-box hidden">
-              <input
-                id="pinned-nota-input"
-                type="text"
-                maxlength="180"
-                autocomplete="off"
-                placeholder="Observación opcional (ej. falta tapa, en esquina...)"
-                class="nota-slim-input"
-              >
+              <input id="pinned-nota-input" type="text" maxlength="180" autocomplete="off"
+                placeholder="Observación opcional (ej. falta tapa, en esquina...)" class="nota-slim-input">
             </div>
 
             <!-- Teclado numérico propio en pantalla (cerrado en PC por defecto, abierto en celular por defecto) -->
@@ -440,7 +351,8 @@
                 <button type="button" data-num-key="7" class="num-key">7</button>
                 <button type="button" data-num-key="8" class="num-key">8</button>
                 <button type="button" data-num-key="9" class="num-key">9</button>
-                <button type="button" data-num-key="BACK" class="num-key num-key--back" title="Borrar último carácter">⌫</button>
+                <button type="button" data-num-key="BACK" class="num-key num-key--back"
+                  title="Borrar último carácter">⌫</button>
 
                 <button type="button" data-num-key="4" class="num-key">4</button>
                 <button type="button" data-num-key="5" class="num-key">5</button>
@@ -452,9 +364,11 @@
                 <button type="button" data-num-key="3" class="num-key">3</button>
                 <button type="button" data-num-key="-" class="num-key num-key--op" title="Restar">−</button>
 
-                <button type="button" id="btn-keypad-clear" data-num-key="CLEAR" class="num-key num-key--clear" title="Limpiar cantidad">C</button>
+                <button type="button" id="btn-keypad-clear" data-num-key="CLEAR" class="num-key num-key--clear"
+                  title="Limpiar cantidad">C</button>
                 <button type="button" data-num-key="0" class="num-key">0</button>
-                <button type="button" id="btn-keypad-dot" data-num-key="." class="num-key" title="Punto decimal">.</button>
+                <button type="button" id="btn-keypad-dot" data-num-key="." class="num-key"
+                  title="Punto decimal">.</button>
                 <button type="button" data-num-key="*" class="num-key num-key--op" title="Multiplicar">×</button>
               </div>
               <button type="button" id="btn-keypad-save" class="btn-keypad-save">✓ Guardar 0</button>
@@ -486,13 +400,8 @@
         <h2 class="modal-title">Nueva Zona</h2>
         <button type="button" data-close-modal="modal-zona" class="btn-close-panel">×</button>
       </div>
-      <input
-        id="input-nueva-zona"
-        type="text"
-        maxlength="24"
-        placeholder="Ej. Almacén, Rack B-02, Fondo"
-        class="input-control"
-      >
+      <input id="input-nueva-zona" type="text" maxlength="24" placeholder="Ej. Almacén, Rack B-02, Fondo"
+        class="input-control">
       <div class="modal-actions">
         <button type="button" data-close-modal="modal-zona" class="btn-modal-secondary">Cancelar</button>
         <button type="button" id="btn-save-zona" class="btn-modal-primary">Usar zona</button>
@@ -535,19 +444,15 @@
         <div class="truncate"><strong>Dispositivo:</strong> <span id="perfil-device-info"></span></div>
       </div>
       <div>
-        <label for="input-perfil-alias" class="field-label" style="display:block;margin-bottom:4px;">Nombre / Alias de equipo</label>
-        <input
-          id="input-perfil-alias"
-          type="text"
-          maxlength="24"
-          placeholder="Ej. CEL-T2-01"
-          class="input-control"
-        >
+        <label for="input-perfil-alias" class="field-label" style="display:block;margin-bottom:4px;">Nombre / Alias de
+          equipo</label>
+        <input id="input-perfil-alias" type="text" maxlength="24" placeholder="Ej. CEL-T2-01" class="input-control">
       </div>
       <button type="button" id="btn-save-perfil-alias" class="btn-modal-primary" style="flex:none;width:100%;">
         Guardar alias
       </button>
-      <button type="button" id="btn-reload-full-catalog" class="tonal-action-btn tonal-action-btn--accent" style="width:100%;height:36px;">
+      <button type="button" id="btn-reload-full-catalog" class="tonal-action-btn tonal-action-btn--accent"
+        style="width:100%;height:36px;">
         ↻ Recargar catálogo completo
       </button>
     </div>
@@ -563,25 +468,16 @@
         <button type="button" data-close-modal="modal-sin-codigo" class="btn-close-panel">×</button>
       </div>
       <div>
-        <label for="sincod-desc" class="field-label" style="display:block;margin-bottom:4px;">Descripción detallada *</label>
-        <textarea
-          id="sincod-desc"
-          rows="2"
-          placeholder="Ej. Llave francesa 12 pulgadas marca Stanley sin etiqueta"
-          class="textarea-control"
-        ></textarea>
+        <label for="sincod-desc" class="field-label" style="display:block;margin-bottom:4px;">Descripción detallada
+          *</label>
+        <textarea id="sincod-desc" rows="2" placeholder="Ej. Llave francesa 12 pulgadas marca Stanley sin etiqueta"
+          class="textarea-control"></textarea>
       </div>
       <div class="modal-grid-2">
         <div>
           <label for="sincod-cant" class="field-label" style="display:block;margin-bottom:4px;">Cantidad *</label>
-          <input
-            id="sincod-cant"
-            type="number"
-            step="any"
-            inputmode="decimal"
-            placeholder="0"
-            class="input-control tabular-nums"
-          >
+          <input id="sincod-cant" type="number" step="any" inputmode="decimal" placeholder="0"
+            class="input-control tabular-nums">
         </div>
         <div>
           <label for="sincod-cond" class="field-label" style="display:block;margin-bottom:4px;">Condición</label>
@@ -619,7 +515,8 @@
       </div>
       <div class="modal-actions">
         <button type="button" data-close-modal="modal-foto" class="btn-modal-secondary">Cerrar</button>
-        <button type="button" id="btn-modal-foto-replace" class="btn-modal-primary btn-modal-accent">📷 Reemplazar</button>
+        <button type="button" id="btn-modal-foto-replace" class="btn-modal-primary btn-modal-accent">📷
+          Reemplazar</button>
       </div>
     </div>
   </div>
@@ -636,16 +533,10 @@
       <div id="modal-precio-item" class="info-card-subtle"></div>
       <div id="modal-precio-actual" style="font-size:12px;font-weight:750;"></div>
       <div>
-        <label for="input-precio-sugerido" class="field-label" style="display:block;margin-bottom:4px;">Nuevo precio sugerido (S/)</label>
-        <input
-          id="input-precio-sugerido"
-          type="number"
-          step="0.01"
-          min="0.01"
-          inputmode="decimal"
-          placeholder="0.00"
-          class="input-control tabular-nums"
-        >
+        <label for="input-precio-sugerido" class="field-label" style="display:block;margin-bottom:4px;">Nuevo precio
+          sugerido (S/)</label>
+        <input id="input-precio-sugerido" type="number" step="0.01" min="0.01" inputmode="decimal" placeholder="0.00"
+          class="input-control tabular-nums">
       </div>
       <div class="modal-actions">
         <button type="button" data-close-modal="modal-precio" class="btn-modal-secondary">Cancelar</button>
@@ -662,7 +553,8 @@
       <div class="modal-header">
         <div style="min-width:0;">
           <h2 id="modal-corregir-title" class="modal-title">Editar / Reclasificar toma</h2>
-          <p id="modal-corregir-subtitle" class="modal-subtitle" style="color:var(--text-muted);font-weight:600;">Ajusta, divide o anula el registro</p>
+          <p id="modal-corregir-subtitle" class="modal-subtitle" style="color:var(--text-muted);font-weight:600;">
+            Ajusta, divide o anula el registro</p>
         </div>
         <button type="button" data-close-modal="modal-corregir" class="btn-close-panel">×</button>
       </div>
@@ -680,7 +572,8 @@
       <div id="corregir-panel-editar" class="corregir-panel">
         <div class="corregir-field-row">
           <label for="corregir-edit-cant" class="field-label">Cantidad</label>
-          <input id="corregir-edit-cant" type="text" inputmode="decimal" autocomplete="off" class="input-control tabular-nums" placeholder="Ej. 10">
+          <input id="corregir-edit-cant" type="text" inputmode="decimal" autocomplete="off"
+            class="input-control tabular-nums" placeholder="Ej. 10">
         </div>
         <div class="corregir-field-block">
           <span class="field-label">Condición</span>
@@ -698,11 +591,13 @@
         </div>
         <div id="corregir-edit-zona-nueva-row" class="corregir-field-row hidden">
           <label for="corregir-edit-zona-nueva" class="field-label">Nueva</label>
-          <input id="corregir-edit-zona-nueva" type="text" maxlength="24" class="input-control" placeholder="Nombre de la nueva zona">
+          <input id="corregir-edit-zona-nueva" type="text" maxlength="24" class="input-control"
+            placeholder="Nombre de la nueva zona">
         </div>
         <div class="corregir-field-row">
           <label for="corregir-edit-nota" class="field-label">Nota</label>
-          <input id="corregir-edit-nota" type="text" maxlength="180" class="input-control" placeholder="Observación opcional...">
+          <input id="corregir-edit-nota" type="text" maxlength="180" class="input-control"
+            placeholder="Observación opcional...">
         </div>
       </div>
 
@@ -740,7 +635,8 @@
           <div class="corregir-part-title">Parte B — Separar cantidad</div>
           <div class="corregir-field-row">
             <label for="corregir-div-b-cant" class="field-label">Cantidad B</label>
-            <input id="corregir-div-b-cant" type="text" inputmode="decimal" autocomplete="off" class="input-control tabular-nums" placeholder="Ej. 3">
+            <input id="corregir-div-b-cant" type="text" inputmode="decimal" autocomplete="off"
+              class="input-control tabular-nums" placeholder="Ej. 3">
           </div>
           <div class="corregir-field-block">
             <div id="corregir-div-b-conds" class="cond-chips-grid">
@@ -748,7 +644,8 @@
               <button type="button" data-cond="DAÑADO" class="tonal-chip">DAÑADO</button>
               <button type="button" data-cond="RETAZO" class="tonal-chip">RETAZO</button>
               <button type="button" data-cond="CUSTODIA" class="tonal-chip">CUSTODIA</button>
-              <button type="button" data-cond="VENCIDO" class="tonal-chip tonal-chip--vencido is-active-vencido">VENCIDO</button>
+              <button type="button" data-cond="VENCIDO"
+                class="tonal-chip tonal-chip--vencido is-active-vencido">VENCIDO</button>
             </div>
           </div>
           <div class="corregir-field-row">
@@ -757,7 +654,8 @@
           </div>
           <div class="corregir-field-row">
             <label for="corregir-div-b-nota" class="field-label">Nota B</label>
-            <input id="corregir-div-b-nota" type="text" maxlength="160" class="input-control" placeholder="Opcional: lote o motivo...">
+            <input id="corregir-div-b-nota" type="text" maxlength="160" class="input-control"
+              placeholder="Opcional: lote o motivo...">
           </div>
         </div>
       </div>
@@ -765,7 +663,9 @@
       <!-- Panel 3: Solo anular -->
       <div id="corregir-panel-anular" class="corregir-panel hidden">
         <p class="field-hint" style="font-size:12px;line-height:1.4;">
-          El registro quedará auditado como <strong>ANULADO</strong> en <code>3_Log_Conteos</code> (sin guardar <code>0</code>) y <strong>no</strong> se reabrirá la cantidad de este código. Se devolverá el foco al buscador en PC para elegir el código correcto.
+          El registro quedará auditado como <strong>ANULADO</strong> en <code>3_Log_Conteos</code> (sin guardar
+          <code>0</code>) y <strong>no</strong> se reabrirá la cantidad de este código. Se devolverá el foco al buscador
+          en PC para elegir el código correcto.
         </p>
       </div>
 
@@ -773,9 +673,12 @@
 
       <div class="modal-actions modal-actions--corregir">
         <button type="button" data-close-modal="modal-corregir" class="btn-modal-secondary">Cancelar</button>
-        <button type="button" id="btn-confirm-corregir" class="btn-modal-primary btn-modal-accent">Guardar cambios</button>
-        <button type="button" id="btn-confirm-dividir" class="btn-modal-primary btn-modal-ok hidden">Dividir toma</button>
-        <button type="button" id="btn-confirm-solo-anular" class="btn-modal-solo-anular hidden" title="Anular sin reabrir ni precargar este código">Solo anular</button>
+        <button type="button" id="btn-confirm-corregir" class="btn-modal-primary btn-modal-accent">Guardar
+          cambios</button>
+        <button type="button" id="btn-confirm-dividir" class="btn-modal-primary btn-modal-ok hidden">Dividir
+          toma</button>
+        <button type="button" id="btn-confirm-solo-anular" class="btn-modal-solo-anular hidden"
+          title="Anular sin reabrir ni precargar este código">Solo anular</button>
       </div>
     </div>
   </div>
@@ -788,7 +691,8 @@
       <div class="modal-header">
         <div style="min-width:0;">
           <h2 class="modal-title">📊 Informe Consolidado del Día</h2>
-          <p id="informe-sub-bloque" class="modal-subtitle" style="color:var(--text-muted);font-weight:650;">Consolidado por producto y exportación</p>
+          <p id="informe-sub-bloque" class="modal-subtitle" style="color:var(--text-muted);font-weight:650;">Consolidado
+            por producto y exportación</p>
         </div>
         <button type="button" data-close-modal="modal-informe" class="btn-close-panel">×</button>
       </div>
@@ -868,7 +772,8 @@
       <!-- Selector de 3 informes: 1. Compacto, 2. Consolidado con Foto, 3. Catálogo Móvil / Fichas -->
       <div id="informe-tipo-tabs" class="segmented-control report-tipo-tabs" role="tablist">
         <button type="button" data-tipo-informe="compacto" class="filter-chip">1. Compacto</button>
-        <button type="button" data-tipo-informe="consolidado" class="filter-chip is-active">2. Consolidado c/ Foto</button>
+        <button type="button" data-tipo-informe="consolidado" class="filter-chip is-active">2. Consolidado c/
+          Foto</button>
         <button type="button" data-tipo-informe="catalogo" class="filter-chip">3. Catálogo / Fichas</button>
       </div>
 
@@ -923,15 +828,18 @@
       </div>
       <div id="modal-descartar-summary" class="info-card-subtle"></div>
       <p class="field-hint">
-        Se retirará este registro pendiente de la cola local del dispositivo (<code>inv_ia_tx_queue</code>) sin enviarlo a Google Sheets.
+        Se retirará este registro pendiente de la cola local del dispositivo (<code>inv_ia_tx_queue</code>) sin enviarlo
+        a Google Sheets.
       </p>
       <div class="modal-actions">
         <button type="button" data-close-modal="modal-descartar-cola" class="btn-modal-secondary">Cancelar</button>
-        <button type="button" id="btn-confirm-descartar-cola" class="btn-modal-primary btn-modal-danger">Descartar</button>
+        <button type="button" id="btn-confirm-descartar-cola"
+          class="btn-modal-primary btn-modal-danger">Descartar</button>
       </div>
     </div>
   </div>
 
   <script src="./app.js?v=13"></script>
 </body>
+
 </html>
