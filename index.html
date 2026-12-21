@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=10">
+  <link rel="stylesheet" href="./styles.css?v=11">
 </head>
 <body>
 
@@ -206,6 +206,20 @@
       </div>
     </div>
 
+    <!-- AVISO DE RECUPERACIÓN SEGURA DE COLA OFFLINE CUANDO NO HAY BLOQUE ACTIVO -->
+    <div id="queue-error-bar" class="queue-error-bar hidden" role="alert">
+      <div class="queue-error-main">
+        <span class="queue-error-icon" aria-hidden="true">⚠</span>
+        <span id="queue-error-text" class="queue-error-text">
+          No hay un bloque ABIERTO en 2_Bloques_Toma. Crea/abre uno en Sheets o descarta esta prueba antigua.
+        </span>
+      </div>
+      <div class="queue-error-actions">
+        <button type="button" id="btn-queue-err-retry" class="btn-queue-retry">Reintentar</button>
+        <button type="button" id="btn-queue-err-discard" class="btn-queue-discard">Descartar</button>
+      </div>
+    </div>
+
     <!-- FRANJA DE VOZ / CANTIDAD PRECARGADA EN BÚSQUEDA -->
     <div id="live-voice-bar" class="live-voice-bar hidden">
       <span id="live-voice-text" class="live-voice-text truncate"></span>
@@ -293,7 +307,6 @@
 
             <div class="detail-top-actions">
               <button type="button" id="btn-pinned-photo" class="icon-pill-btn" title="Foto del producto">📷 Foto</button>
-              <button type="button" id="btn-pinned-price" class="icon-pill-btn icon-pill-btn--price hidden" title="Sugerir precio (Supervisor)">S/</button>
               <button type="button" id="btn-unpin" class="btn-close-panel" title="Cerrar panel (Esc)">×</button>
             </div>
           </div>
@@ -365,7 +378,7 @@
               <button type="button" id="btn-add-zona" class="btn-add-chip" title="Agregar zona">+</button>
             </div>
 
-            <!-- Acciones de captura: un único Guardar (solo si 123 está cerrado), Voz IA, Nota y Toggle 123 / ⌨ -->
+            <!-- Acciones de captura: un único Guardar (solo si 123 está cerrado), Voz IA, Nota, S/ Precio y Toggle 123 / ⌨ -->
             <div id="capture-actions-row" class="capture-actions-row no-select">
               <button type="button" id="btn-panel-save" class="btn-capture-save">✓ Guardar 0</button>
               <button type="button" id="btn-panel-ia" class="btn-capture-tool btn-capture-ia" title="Dictar cantidad con Voz IA">
@@ -377,7 +390,33 @@
                 <span>Nota</span>
                 <span id="panel-nota-dot" class="nota-indicator-dot hidden" aria-hidden="true"></span>
               </button>
+              <button type="button" id="btn-panel-precio" class="btn-capture-tool btn-capture-precio tabular-nums" title="Consultar o editar precio de venta de tienda">
+                <span id="panel-precio-label">S/ Precio</span>
+                <span id="panel-precio-dot" class="nota-indicator-dot hidden" aria-hidden="true"></span>
+              </button>
               <button type="button" id="btn-toggle-keypad" class="btn-capture-tool" title="Mostrar u ocultar teclado numérico 123">123</button>
+            </div>
+
+            <!-- Input compacto colapsable de 1 línea para Precio de Venta por Tienda (S/) -->
+            <div id="pinned-precio-box" class="precio-collapse-box hidden">
+              <span id="pinned-precio-store-label" class="precio-store-label">Precio T2</span>
+              <div id="pinned-precio-sup-switch" class="precio-sup-switch no-select hidden" role="group" aria-label="Elegir tienda para precio">
+                <button type="button" data-price-store="TIENDA_2_FERRETERIA" class="precio-sup-chip is-active">T2</button>
+                <button type="button" data-price-store="TIENDA_4_PERFILES" class="precio-sup-chip">T4</button>
+              </div>
+              <div class="precio-input-wrap">
+                <span class="precio-prefix">S/</span>
+                <input
+                  id="pinned-precio-input"
+                  type="text"
+                  inputmode="decimal"
+                  maxlength="12"
+                  autocomplete="off"
+                  placeholder="0.00"
+                  class="precio-slim-input tabular-nums"
+                >
+              </div>
+              <button type="button" id="btn-save-inline-precio" class="btn-save-precio-inline">Guardar S/</button>
             </div>
 
             <!-- Input delgado colapsable de 1 línea para observación opcional -->
@@ -731,9 +770,29 @@
     </div>
   </div>
 
+  <!-- ===================================================================== -->
+  <!-- MODAL 9: CONFIRMACIÓN PARA DESCARTAR REGISTRO DE COLA SIN BLOQUE      -->
+  <!-- ===================================================================== -->
+  <div id="modal-descartar-cola" class="modal-overlay hidden">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 class="modal-title">Descartar registro en cola</h2>
+        <button type="button" data-close-modal="modal-descartar-cola" class="btn-close-panel">×</button>
+      </div>
+      <div id="modal-descartar-summary" class="info-card-subtle"></div>
+      <p class="field-hint">
+        Se retirará este registro pendiente de la cola local del dispositivo (<code>inv_ia_tx_queue</code>) sin enviarlo a Google Sheets.
+      </p>
+      <div class="modal-actions">
+        <button type="button" data-close-modal="modal-descartar-cola" class="btn-modal-secondary">Cancelar</button>
+        <button type="button" id="btn-confirm-descartar-cola" class="btn-modal-primary btn-modal-danger">Descartar</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Contenedor oculto de respaldo para impresión A4 directa en PWA móvil si window.open se bloquea -->
   <div id="print-report-root" class="print-report-root" aria-hidden="true"></div>
 
-  <script src="./app.js?v=10"></script>
+  <script src="./app.js?v=11"></script>
 </body>
 </html>

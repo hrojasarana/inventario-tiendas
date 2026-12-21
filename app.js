@@ -1,10 +1,12 @@
 /* ============================================================================
- * INVENTARIO IA — PWA RESPONSIVE DE ALTA DENSIDAD (v10)
+ * INVENTARIO IA — PWA RESPONSIVE DE ALTA DENSIDAD (v11)
  * Conectada a backend/Code.gs (Google Apps Script Web App)
  *
  * - POST con Content-Type: text/plain;charset=utf-8 y JSON.stringify(...)
  * - Offline-safe con styles.css puro (sin CDN externos)
  * - Responsive: Full-Width + Split-Screen ~62/38 en PC (>= 900px) y Bottom Sheet 97dvh en móvil (< 900px)
+ * - Precio de venta por tienda (precio_t2 / precio_t4) en panel derecho / bottom sheet (actualizar_precio + conteo)
+ * - Recuperación segura de cola offline sin bloque activo (aviso claro + botón Descartar con confirmación)
  * - Columna dedicada CÓDIGO en PC, código enmarcado en celular, miniatura ligera en panel y bloque AYUDA · ÚLTIMOS 3
  * - Caché en memoria log_producto (Stale-While-Revalidate + requestSeq) + ScriptCache en backend
  * - Teclado diferenciado: captura global F1/F2/F8/F9 + flechas tipo Excel en PC / keypad 123 alto relieve en móvil
@@ -16,6 +18,9 @@
  * ============================================================================ */
 
 'use strict';
+
+const NO_ACTIVE_BLOCK_USER_MSG =
+  'No hay un bloque ABIERTO en 2_Bloques_Toma. Crea/abre uno en Sheets o descarta esta prueba antigua.';
 
 const CONFIG = {
   // URL vacía por defecto para repositorio público; se pide 1 vez y se guarda en localStorage
@@ -113,7 +118,8 @@ const state = {
   isDesktop: desktopMql.matches,
   keypadOpen: !desktopMql.matches,
   keypadUserToggled: false,
-  pinned: null, // { item, ronda, ubicacionesRonda1, condicion, expr: '', nota: '', notaOpen: false, decWarning: '', audioTexto: '', logData: null, logLoading: false }
+  lastSupervisorPriceStore: '',
+  pinned: null, // { item, ronda, ubicacionesRonda1, condicion, expr: '', nota: '', notaOpen: false, precioAlmacen: '', precioDraft: '', precioDirty: false, precioOpen: false, precioSaving: false, decWarning: '', audioTexto: '', logData: null, logLoading: false }
 
   // Caché en memoria log_producto (Stale-While-Revalidate + descarte secuencial, v10)
   logCache: new Map(), // clave: "id_bloque|almacen|codigo" -> { data, fetchedAt, t, n }
@@ -148,6 +154,7 @@ const state = {
   modalLogCodigo: null,
   modalLogData: null,
   modalCorregirEntry: null,
+  modalDescartarTxId: null,
   toastTimer: null,
   lastSavedForUndo: null,
   resumenTimer: null
@@ -1021,6 +1028,9 @@ function indexCatalog(catalogoRaw) {
       uf: String(raw.uf || '').trim(),
       st: Number(raw.st) === 1 ? 1 : 0,
       p: raw.p !== undefined ? Number(raw.p) : undefined,
+      pr: raw.pr !== undefined && Number(raw.pr) > 0 ? roundNum(Number(raw.pr), 2) : undefined,
+      pt2: raw.pt2 !== undefined && Number(raw.pt2) > 0 ? roundNum(Number(raw.pt2), 2) : undefined,
+      pt4: raw.pt4 !== undefined && Number(raw.pt4) > 0 ? roundNum(Number(raw.pt4), 2) : undefined,
       ss: raw.ss !== undefined ? Number(raw.ss) : undefined,
       s2: raw.s2 !== undefined ? Number(raw.s2) : undefined,
       s4: raw.s4 !== undefined ? Number(raw.s4) : undefined,
@@ -1415,7 +1425,7 @@ function saveTxQueue() {
 }
 
 /**
- * Persiste únicamente el catálogo maestro (~1,700 ítems) cuando cambia en auth o al subir foto.
+ * Persiste únicamente el catálogo maestro (~1,700 ítems) cuando cambia en auth, al subir foto o al actualizar precio.
  */
 async function persistCatalogCache() {
   if (!state.session) return;
@@ -1425,6 +1435,9 @@ async function persistCatalogCache() {
       dec: it.dec, a: it.a, ft: it.ft, uf: it.uf, st: it.st
     };
     if (it.p !== undefined) obj.p = it.p;
+    if (it.pr !== undefined && it.pr > 0) obj.pr = it.pr;
+    if (it.pt2 !== undefined && it.pt2 > 0) obj.pt2 = it.pt2;
+    if (it.pt4 !== undefined && it.pt4 > 0) obj.pt4 = it.pt4;
     if (it.ss !== undefined) obj.ss = it.ss;
     if (it.s2 !== undefined) obj.s2 = it.s2;
     if (it.s4 !== undefined) obj.s4 = it.s4;
@@ -1440,6 +1453,215 @@ async function persistCatalogCache() {
     cola_reconteo: state.colaReconteo,
     updatedAt: Date.now()
   });
+}
+
+function canUserEditStorePrice() {
+  return Boolean(state.session && state.session.editar_precio !== false);
+}
+
+function getDefaultPriceStoreForSession() {
+  if (!state.session) return 'TIENDA_2_FERRETERIA';
+  if (state.session.rol !== 'SUPERVISOR') {
+    return state.session.almacen || 'TIENDA_2_FERRETERIA';
+  }
+  if (state.session.almacen === 'TIENDA_2_FERRETERIA' || state.session.almacen === 'TIENDA_4_PERFILES') {
+    return state.session.almacen;
+  }
+  return state.lastSupervisorPriceStore || 'TIENDA_2_FERRETERIA';
+}
+
+function getItemStorePrice(item, almacenTienda) {
+  if (!item || !canUserEditStorePrice()) return null;
+  const alm = String(almacenTienda || getDefaultPriceStoreForSession()).trim().toUpperCase();
+  if (alm === 'TIENDA_2_FERRETERIA') {
+    if (item.pt2 !== undefined && Number(item.pt2) > 0) return roundNum(Number(item.pt2), 2);
+    if (state.session && state.session.almacen === 'TIENDA_2_FERRETERIA' && item.pr !== undefined && Number(item.pr) > 0) {
+      return roundNum(Number(item.pr), 2);
+    }
+    return null;
+  }
+  if (alm === 'TIENDA_4_PERFILES') {
+    if (item.pt4 !== undefined && Number(item.pt4) > 0) return roundNum(Number(item.pt4), 2);
+    if (state.session && state.session.almacen === 'TIENDA_4_PERFILES' && item.pr !== undefined && Number(item.pr) > 0) {
+      return roundNum(Number(item.pr), 2);
+    }
+    return null;
+  }
+  if (item.pr !== undefined && Number(item.pr) > 0) return roundNum(Number(item.pr), 2);
+  return null;
+}
+
+function parseDraftPriceValue(raw) {
+  const clean = String(raw === undefined || raw === null ? '' : raw)
+    .replace(/S\/\.?/gi, '')
+    .replace(/,/g, '.')
+    .replace(/\s+/g, '')
+    .trim();
+  if (!clean) return null;
+  if (!/^\d+(?:\.\d{0,4})?$/.test(clean)) return NaN;
+  const n = Number(clean);
+  if (!Number.isFinite(n) || n <= 0) return NaN;
+  const r = roundNum(n, 2);
+  if (!Number.isFinite(r) || r <= 0) return NaN;
+  return r;
+}
+
+/**
+ * Si ya existía un precio vigente (> 0) y el nuevo precio difiere en más de ±40%,
+ * solicita confirmación breve ("Antes: S/ X → Ahora: S/ Y") antes de guardar.
+ */
+function confirmExtremePriceVariation(curPrice, newPrice, storeCode) {
+  if (curPrice === null || curPrice === undefined || !Number.isFinite(Number(curPrice)) || Number(curPrice) <= 0) {
+    return true;
+  }
+  const prev = roundNum(Number(curPrice), 2);
+  const next = roundNum(Number(newPrice), 2);
+  const diffRatio = Math.abs(next - prev) / prev;
+  if (diffRatio <= 0.40 + 1e-9) {
+    return true;
+  }
+  const pct = Math.round(diffRatio * 100);
+  const sign = next > prev ? '+' : '-';
+  const storeLbl = storeCode === 'TIENDA_4_PERFILES' ? 'T4' : 'T2';
+  return window.confirm(
+    `Variación de precio ${storeLbl} mayor a ±40% (${sign}${pct}%):\n` +
+    `Antes: S/ ${prev.toFixed(2)} → Ahora: S/ ${next.toFixed(2)}\n\n` +
+    `¿Confirmas guardar el nuevo precio?`
+  );
+}
+
+/**
+ * Actualiza el precio de tienda de un producto en memoria (state.catalogo) y persiste catalogo_cache en IndexedDB.
+ */
+async function applyStorePriceToCatalogItem(codigo, almacenTienda, nuevoPrecio) {
+  const item = state.catalogoMap.get(String(codigo || '').trim());
+  const pVal = roundNum(Number(nuevoPrecio), 2);
+  if (!item || !isFinite(pVal) || pVal <= 0) return;
+
+  const alm = String(almacenTienda || '').trim().toUpperCase();
+  if (alm === 'TIENDA_2_FERRETERIA') {
+    if (state.session && state.session.rol === 'SUPERVISOR') {
+      item.pt2 = pVal;
+    }
+    if (state.session && state.session.almacen === 'TIENDA_2_FERRETERIA') {
+      item.pr = pVal;
+    }
+  } else if (alm === 'TIENDA_4_PERFILES') {
+    if (state.session && state.session.rol === 'SUPERVISOR') {
+      item.pt4 = pVal;
+    }
+    if (state.session && state.session.almacen === 'TIENDA_4_PERFILES') {
+      item.pr = pVal;
+    }
+  } else {
+    item.pr = pVal;
+  }
+
+  await persistCatalogCache();
+}
+
+function isNoActiveBlockError(errMsg) {
+  const s = String(errMsg || '').trim();
+  if (!s) return false;
+  return /(no hay bloque activo|no hay un bloque abierto|no existe.*bloque.*abierto|id_bloque)/i.test(s);
+}
+
+function getBlockedQueueItems() {
+  return state.txQueue.filter((t) => t && (t.noBlockError || isNoActiveBlockError(t.lastError)));
+}
+
+function renderQueueErrorBanner() {
+  const bar = document.getElementById('queue-error-bar');
+  const txtEl = document.getElementById('queue-error-text');
+  const discardBtn = document.getElementById('btn-queue-err-discard');
+  if (!bar || !txtEl || !discardBtn) return;
+
+  if (!state.session) {
+    bar.classList.add('hidden');
+    return;
+  }
+
+  const blocked = getBlockedQueueItems();
+  if (blocked.length === 0) {
+    bar.classList.add('hidden');
+    discardBtn.removeAttribute('data-tx-id');
+    return;
+  }
+
+  const first = blocked[0];
+  const txId = String(first.client_tx_id || first.uuid || '').trim();
+  const extraMeta = blocked.length > 1
+    ? ` (${blocked.length} pendientes · primero: cód. ${first.codigo}, +${formatQty(first.cantidad)})`
+    : ` (cód. ${first.codigo} · +${formatQty(first.cantidad)})`;
+
+  txtEl.textContent = NO_ACTIVE_BLOCK_USER_MSG + extraMeta;
+  discardBtn.setAttribute('data-tx-id', txId);
+  bar.classList.remove('hidden');
+}
+
+function promptDiscardQueueTx(txIdRaw) {
+  const targetId = String(txIdRaw || '').trim();
+  if (!targetId) return;
+
+  const tx = state.txQueue.find((q) => String(q.client_tx_id || q.uuid || '').trim() === targetId);
+  if (!tx) return;
+
+  state.modalDescartarTxId = targetId;
+  const catItem = state.catalogoMap.get(tx.codigo);
+  const desc = catItem ? catItem.d : 'Artículo';
+  const und = catItem ? catItem.u : '';
+  const fechaTxt = formatFechaHoraHistorial(tx.fecha_hora, true);
+  const summaryEl = document.getElementById('modal-descartar-summary');
+
+  if (summaryEl) {
+    summaryEl.innerHTML = `
+      <div><strong>${escapeHtml(tx.codigo)} · ${escapeHtml(desc)}</strong></div>
+      <div>Cantidad en cola: <strong class="tabular-nums">+${escapeHtml(formatQty(tx.cantidad))}${und ? ' ' + escapeHtml(und) : ''}</strong> · Zona: <strong>${escapeHtml(tx.zona || tx.ubicacion || 'Sin zona')}</strong></div>
+      <div>Capturado: <strong class="tabular-nums">${escapeHtml(fechaTxt)}</strong></div>
+      <div class="truncate" style="color:var(--text-muted);font-size:10px;">ID cola: <span class="tabular-nums">${escapeHtml(targetId)}</span></div>`;
+  }
+
+  openModal('modal-descartar-cola');
+  requestAnimationFrame(() => {
+    const btn = document.getElementById('btn-confirm-descartar-cola');
+    if (btn) btn.focus();
+  });
+}
+
+function confirmDiscardQueueTx() {
+  const targetId = String(state.modalDescartarTxId || '').trim();
+  state.modalDescartarTxId = null;
+  closeModal('modal-descartar-cola');
+  if (!targetId) return;
+
+  const removedTx = state.txQueue.find((q) => String(q.client_tx_id || q.uuid || '').trim() === targetId);
+  if (!removedTx) return;
+
+  state.txQueue = state.txQueue.filter((q) => String(q.client_tx_id || q.uuid || '').trim() !== targetId);
+  const remainingErr = state.txQueue.find((t) => t && t.lastError);
+  state.txFailed = Boolean(remainingErr);
+  state.lastTxError = remainingErr ? remainingErr.lastError : '';
+
+  if (state.lastSavedForUndo && state.lastSavedForUndo.uuid === targetId) {
+    hideToast();
+    state.lastSavedForUndo = null;
+  }
+
+  saveTxQueue();
+  invalidateLogCacheForCode(removedTx.codigo, false);
+
+  if (state.pinned && state.pinned.item.c === removedTx.codigo) {
+    renderPinnedHistory();
+  }
+  renderTable({ preserveScroll: true });
+
+  playBeep('stop');
+  vibrate(25);
+  showToast(`✓ Registro descartado de la cola (${removedTx.codigo}).`);
+
+  if (state.txQueue.length > 0 && navigator.onLine) {
+    processTxQueue(false);
+  }
 }
 
 /**
@@ -1563,6 +1785,7 @@ function updateSyncStatusUI() {
   const elText = document.getElementById('sync-status-text');
   const elBtn = document.getElementById('btn-sync-status');
   updateQueueInlineBadge();
+  renderQueueErrorBanner();
   if (!elText || !elBtn) return;
 
   const pendingTotal = state.txQueue.length + state.offlineFotos.length + state.offlineSinCodigo.length;
@@ -1656,6 +1879,9 @@ async function processTxQueue(manualRetry = false) {
           condicion: tx.condicion || 'BUENO',
           ronda: tx.ronda || 1,
           nota: tx.nota || '',
+          ...(tx.precio !== undefined && Number(tx.precio) > 0
+            ? { precio: roundNum(Number(tx.precio), 2), almacen_precio: tx.almacen_precio || '' }
+            : {}),
           fecha_hora: tx.fecha_hora || nowPeruString(),
           device_id: tx.device_id || state.deviceId,
           device_alias: tx.device_alias || state.deviceAlias || state.deviceId,
@@ -1663,6 +1889,12 @@ async function processTxQueue(manualRetry = false) {
         };
 
         const res = await callGasApi('registrar_conteo', payloadTx);
+
+        if (res && res.id_bloque && state.session && !state.session.bloque_activo) {
+          state.session.bloque_activo = { id_bloque: res.id_bloque, estado: 'ABIERTO' };
+          localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(state.session));
+          renderHeader();
+        }
 
         // Éxito confirmado (incluye { ok: true, duplicado_evitado: true }): remover por client_tx_id
         if (res && res.ok !== false) {
@@ -1728,8 +1960,11 @@ async function processTxQueue(manualRetry = false) {
         }
       } catch (err) {
         hadError = true;
-        errorMsg = err && err.message ? err.message : String(err);
+        const rawErrMsg = err && err.message ? err.message : String(err);
+        const isNoBlock = isNoActiveBlockError(rawErrMsg);
+        errorMsg = isNoBlock ? NO_ACTIVE_BLOCK_USER_MSG : rawErrMsg;
         tx.lastError = errorMsg;
+        tx.noBlockError = isNoBlock;
         state.txFailed = true;
         state.lastTxError = errorMsg;
         saveTxQueue();
@@ -2275,6 +2510,10 @@ function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
   const condPart = (it.condicion || 'BUENO').toUpperCase();
   const condCls = condPart === 'BUENO' ? 'history-cond-text' : 'history-cond-text history-cond-text--warn';
   const notaTxt = String(it.nota || '').trim();
+  const precioHist = it.precio_tienda !== undefined && Number(it.precio_tienda) > 0
+    ? Number(it.precio_tienda)
+    : (it.precio !== undefined && Number(it.precio) > 0 ? Number(it.precio) : null);
+  const precioLineTag = precioHist !== null ? `<span>· S/ ${escapeHtml(precioHist.toFixed(2))}</span>` : '';
   const calc = String(it.calculo || it.formula || '').trim();
   const qtyNum = Number(it.cantidad) || 0;
   const qtySign = qtyNum >= 0 ? '+' : '';
@@ -2296,13 +2535,18 @@ function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
 
   if (isPending) {
     const hasErr = Boolean(it.lastError);
+    const isNoBlock = Boolean(it.noBlockError || isNoActiveBlockError(it.lastError));
     const rowCls = `history-row ${hasErr ? 'history-row--error' : 'history-row--pending'}${editable ? ' is-editable' : ''}`;
     const badgeCls = hasErr ? 'micro-tag micro-tag-err' : 'micro-tag micro-tag-pend';
     const badgeTxt = hasErr ? '⚠ Error' : '⏳ Pendiente';
     const qtyColor = hasErr ? 'var(--danger-text)' : 'var(--warn-text)';
+    const errDisplay = isNoBlock ? NO_ACTIVE_BLOCK_USER_MSG : (it.lastError || '');
     const titleTxt = hasErr
-      ? `${it.lastError} · Clic para retirar de cola y corregir`
+      ? `${errDisplay} · Clic para retirar de cola y corregir`
       : `Pendiente en cola (${fechaFull}) · Clic para editar`;
+    const discardBtnHtml = (isNoBlock && txKey)
+      ? `<button type="button" data-discard-tx="${escapeHtml(txKey)}" class="btn-inline-discard" title="Descartar registro sin bloque activo">Descartar</button>`
+      : '';
 
     return `
       <div class="${rowCls}"${editAttrs} title="${escapeHtml(titleTxt)}">
@@ -2317,7 +2561,8 @@ function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
             <span>${escapeHtml(zonaPart)}</span>
             <span>·</span>
             <span class="${condCls}">${escapeHtml(condPart)}</span>
-            ${hasErr ? `<span style="color:var(--danger-text);font-weight:700;">(${escapeHtml(it.lastError)})</span>` : ''}
+            ${precioLineTag}
+            ${hasErr ? `<span style="color:var(--danger-text);font-weight:700;">(${escapeHtml(errDisplay)})</span>` : ''}
           </div>
           ${notaLineHtml}
         </div>
@@ -2325,6 +2570,7 @@ function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
           <div class="history-row-qty" style="color:${qtyColor};">
             ${escapeHtml(qtySign + formatQty(qtyNum))}${calc ? `<span class="history-formula">(${escapeHtml(calc)})</span>` : ''}
           </div>
+          ${discardBtnHtml}
           ${editIconHtml}
         </div>
       </div>`;
@@ -2347,6 +2593,7 @@ function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
           <span>${escapeHtml(zonaPart)}</span>
           <span>·</span>
           <span class="${condCls}">${escapeHtml(condPart)}</span>
+          ${precioLineTag}
         </div>
         ${notaLineHtml}
       </div>
@@ -2497,6 +2744,7 @@ async function authenticateWithPin(pin, almacenOpcional = null) {
       rol: data.rol,
       color_hex: data.color_hex,
       ver_stock: data.ver_stock === true,
+      editar_precio: data.editar_precio !== false,
       bloque_activo: data.bloque_activo || null
     };
     localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(state.session));
@@ -2869,6 +3117,10 @@ function buildRecentInventoriedHtml() {
           qtyCls += ' recent-qty--pending';
         }
 
+        const isNoBlockRecent = entry._isPendingLocal && isNoActiveBlockError(entry._lastError);
+        const discardRecentBtn = isNoBlockRecent
+          ? `<button type="button" data-action="discard-blocked-tx" data-tx-id="${escapeHtml(entry.client_tx_id || entry.uuid)}" class="btn-inline-discard" title="Descartar prueba antigua sin bloque activo">Descartar</button>`
+          : '';
         const corregirBtn = canCorrect
           ? `<button type="button" data-action="correct-recent" data-recent-key="${escapeHtml(entry._key)}" class="recent-btn-corregir" title="Corregir esta toma">Corregir</button>`
           : '';
@@ -2878,7 +3130,10 @@ function buildRecentInventoriedHtml() {
             <div class="recent-row-main truncate">
               ${statusPrefix}<strong class="tabular-nums" style="color:#0F172A;">${escapeHtml(fechaTxt)}</strong> · <span style="color:#0F172A;font-weight:650;">${escapeHtml(shortDesc)}</span> <span class="recent-code-tag">${escapeHtml(entry.codigo)}</span>${famRecentHtml} · <span class="${qtyCls}">${escapeHtml(qtyTxt)}</span> · ${escapeHtml(zonaTxt)} · ${escapeHtml(userTxt)}
             </div>
-            ${corregirBtn}
+            <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
+              ${discardRecentBtn}
+              ${corregirBtn}
+            </div>
           </div>`;
       });
       html += '</div>';
@@ -3007,6 +3262,11 @@ function navigateTableByKeyboard(delta) {
       expr,
       nota: '',
       notaOpen: false,
+      precioAlmacen: getDefaultPriceStoreForSession(),
+      precioDraft: '',
+      precioDirty: false,
+      precioOpen: false,
+      precioSaving: false,
       decWarning: '',
       audioTexto: (vp && vp.audioTexto) ? vp.audioTexto : '',
       logData: hasCachedLog ? cachedLog.data : null,
@@ -3252,10 +3512,6 @@ function renderTable(options = {}) {
         ? `<button type="button" data-action="quick-save-voice" data-code="${escapeHtml(item.c)}" title="Guardar directo" class="quick-voice-save-btn">✓${escapeHtml(formatQty(qtyNum))}</button>`
         : '';
 
-      const priceTagHtml = isSupervisor
-        ? `<button type="button" data-action="suggest-price" data-code="${escapeHtml(item.c)}" class="micro-tag-price" title="Sugerir precio">S/</button>`
-        : '';
-
       const statusMicroBadge = hasConfirmed
         ? '<span class="micro-tag micro-tag-ok">✓</span>'
         : (pend
@@ -3275,7 +3531,6 @@ function renderTable(options = {}) {
                     ${metaTrailHtml}
                     ${item.a === 0 ? '<span class="micro-tag micro-tag-inact">INACT</span>' : ''}
                     ${item.st === 0 ? '<span class="micro-tag micro-tag-maestro">M</span>' : ''}
-                    ${priceTagHtml}
                   </div>
                 </td>
                 ${verStock ? `<td class="td-sist">${escapeHtml(sistText)}</td>` : ''}
@@ -3524,6 +3779,160 @@ function syncPinnedNotaUI(focusInput = false) {
 }
 
 /**
+ * Sincroniza el botón discreto "S/ 18.50" / "S/ Precio" y su fila compacta colapsable
+ * (etiqueta Precio T2 / Precio T4, selector T2 / T4 solo para SUPERVISOR, input decimal y Guardar S/).
+ */
+function syncPinnedPrecioUI(focusInput = false) {
+  const btnPrecio = document.getElementById('btn-panel-precio');
+  const labelBtnEl = document.getElementById('panel-precio-label');
+  const dotEl = document.getElementById('panel-precio-dot');
+  const boxEl = document.getElementById('pinned-precio-box');
+  const storeLabelEl = document.getElementById('pinned-precio-store-label');
+  const supSwitchEl = document.getElementById('pinned-precio-sup-switch');
+  const inputEl = document.getElementById('pinned-precio-input');
+  const saveBtnEl = document.getElementById('btn-save-inline-precio');
+
+  if (!btnPrecio || !labelBtnEl || !dotEl || !boxEl || !storeLabelEl || !supSwitchEl || !inputEl || !saveBtnEl) {
+    return;
+  }
+
+  if (!state.pinned || !canUserEditStorePrice()) {
+    btnPrecio.classList.add('hidden');
+    btnPrecio.classList.remove('is-open', 'has-precio');
+    dotEl.classList.add('hidden');
+    boxEl.classList.add('hidden');
+    inputEl.value = '';
+    return;
+  }
+
+  btnPrecio.classList.remove('hidden');
+
+  const isSup = Boolean(state.session && state.session.rol === 'SUPERVISOR');
+  const targetStore = state.pinned.precioAlmacen || getDefaultPriceStoreForSession();
+  state.pinned.precioAlmacen = targetStore;
+
+  const isT4 = targetStore === 'TIENDA_4_PERFILES';
+  const curPrice = getItemStorePrice(state.pinned.item, targetStore);
+  const isOpen = Boolean(state.pinned.precioOpen);
+  const draftStr = String(state.pinned.precioDraft || '');
+  const parsedDraft = parseDraftPriceValue(draftStr);
+  const hasUnsavedDraft = Boolean(
+    state.pinned.precioDirty &&
+    draftStr.trim().length > 0 &&
+    (parsedDraft === null || isNaN(parsedDraft) || curPrice === null || Math.abs(curPrice - parsedDraft) >= 0.005)
+  );
+
+  // Texto del botón discreto: "S/ 18.50" si hay precio vigente (o borrador válido), o "S/ Precio" si falta
+  if (state.pinned.precioDirty && parsedDraft !== null && !isNaN(parsedDraft) && parsedDraft > 0) {
+    labelBtnEl.textContent = `S/ ${parsedDraft.toFixed(2)}`;
+    btnPrecio.classList.add('has-precio');
+  } else if (curPrice !== null && curPrice > 0) {
+    labelBtnEl.textContent = `S/ ${curPrice.toFixed(2)}`;
+    btnPrecio.classList.add('has-precio');
+  } else {
+    labelBtnEl.textContent = 'S/ Precio';
+    btnPrecio.classList.remove('has-precio');
+  }
+
+  btnPrecio.classList.toggle('is-open', isOpen);
+  dotEl.classList.toggle('hidden', !hasUnsavedDraft);
+  boxEl.classList.toggle('hidden', !isOpen);
+
+  storeLabelEl.textContent = isT4 ? 'Precio T4' : 'Precio T2';
+  supSwitchEl.classList.toggle('hidden', !isSup);
+  if (isSup) {
+    supSwitchEl.querySelectorAll('[data-price-store]').forEach((chip) => {
+      chip.classList.toggle('is-active', chip.getAttribute('data-price-store') === targetStore);
+    });
+  }
+
+  if (inputEl.value !== draftStr) {
+    inputEl.value = draftStr;
+  }
+  inputEl.placeholder = curPrice !== null && curPrice > 0 ? curPrice.toFixed(2) : '0.00';
+
+  const validForDirectSave = parsedDraft !== null && !isNaN(parsedDraft) && parsedDraft > 0;
+  saveBtnEl.disabled = Boolean(state.pinned.precioSaving) || !validForDirectSave;
+  saveBtnEl.textContent = state.pinned.precioSaving ? 'Guardando...' : 'Guardar S/';
+
+  if (focusInput && isOpen) {
+    requestAnimationFrame(() => {
+      inputEl.focus();
+      const len = inputEl.value.length;
+      try { inputEl.setSelectionRange(0, len); } catch (_) {}
+    });
+  }
+}
+
+/**
+ * Guarda únicamente el precio de venta por tienda (action: "actualizar_precio")
+ * SIN registrar conteo, SIN incrementar tomas y SIN mover el producto a "Ya contados".
+ */
+async function submitInlineStorePrice() {
+  if (!state.pinned || !state.session || !canUserEditStorePrice() || state.pinned.precioSaving) return;
+
+  const { item, precioAlmacen, precioDraft, nota } = state.pinned;
+  const targetStore = precioAlmacen || getDefaultPriceStoreForSession();
+  const parsed = parseDraftPriceValue(precioDraft);
+
+  if (parsed === null || isNaN(parsed) || parsed <= 0) {
+    playBeep('error');
+    showToast('Ingresa un precio de venta válido mayor a 0 (S/).');
+    return;
+  }
+
+  if (!navigator.onLine) {
+    playBeep('error');
+    showToast('🟠 Sin señal para guardar solo precio. Si guardas una cantidad junto al precio, subirá en la cola offline.');
+    return;
+  }
+
+  const curPrice = getItemStorePrice(item, targetStore);
+  if (!confirmExtremePriceVariation(curPrice, parsed, targetStore)) {
+    return;
+  }
+
+  state.pinned.precioSaving = true;
+  syncPinnedPrecioUI(false);
+
+  try {
+    await callGasApi('actualizar_precio', {
+      codigo: item.c,
+      almacen: targetStore,
+      precio: parsed,
+      nota: String(nota || '').trim().slice(0, 180),
+      device_id: state.deviceId,
+      device_alias: state.deviceAlias || state.deviceId
+    });
+
+    await applyStorePriceToCatalogItem(item.c, targetStore, parsed);
+
+    if (state.pinned && state.pinned.item.c === item.c) {
+      state.pinned.precioSaving = false;
+      state.pinned.precioDirty = false;
+      state.pinned.precioDraft = parsed.toFixed(2);
+      state.pinned.precioOpen = false;
+      syncPinnedPrecioUI(false);
+      if (state.isDesktop) {
+        focusPinnedQtyInputOnDesktop();
+      }
+    }
+
+    const storeShort = targetStore === 'TIENDA_4_PERFILES' ? 'T4' : 'T2';
+    playBeep('success');
+    vibrate(25);
+    showToast(`✓ Precio ${storeShort} guardado: S/ ${parsed.toFixed(2)} (${item.c})`);
+  } catch (err) {
+    if (state.pinned && state.pinned.item.c === item.c) {
+      state.pinned.precioSaving = false;
+      syncPinnedPrecioUI(false);
+    }
+    playBeep('error');
+    showToast('Error al guardar precio: ' + (err && err.message ? err.message : String(err)));
+  }
+}
+
+/**
  * Sincroniza visibilidad del teclado 123, garantiza UN ÚNICO botón Guardar visible a la vez
  * e inputmode del campo de cantidad respetando PC (>= 900px) vs Celular (< 900px) sin borrar lo escrito.
  */
@@ -3588,6 +3997,8 @@ function pinProduct(item, options = {}) {
     initialFormula = '',
     initialCondicion = 'BUENO',
     initialNota = '',
+    initialPrecio = null,
+    initialPrecioAlmacen = '',
     audioTexto = '',
     scrollHistory = false
   } = options;
@@ -3610,6 +4021,8 @@ function pinProduct(item, options = {}) {
   }
 
   const cleanNota = String(initialNota || '').trim();
+  const hasInitPrecio = initialPrecio !== null && initialPrecio !== undefined && Number(initialPrecio) > 0;
+  const targetPrecioStore = initialPrecioAlmacen || getDefaultPriceStoreForSession();
   const cachedLog = getLogCacheEntry(item.c);
   const hasCachedLog = Boolean(cachedLog && cachedLog.data);
 
@@ -3621,6 +4034,11 @@ function pinProduct(item, options = {}) {
     expr,
     nota: cleanNota,
     notaOpen: Boolean(cleanNota),
+    precioAlmacen: targetPrecioStore,
+    precioDraft: hasInitPrecio ? Number(initialPrecio).toFixed(2) : '',
+    precioDirty: hasInitPrecio,
+    precioOpen: hasInitPrecio,
+    precioSaving: false,
     decWarning: '',
     audioTexto,
     logData: hasCachedLog ? cachedLog.data : null,
@@ -3672,6 +4090,7 @@ function renderPinnedPanel(options = {}) {
     panel.classList.add('hidden');
     backdrop.classList.add('hidden');
     syncPinnedNotaUI(false);
+    syncPinnedPrecioUI(false);
     updateVoiceButtonsUI();
     return;
   }
@@ -3752,8 +4171,6 @@ function renderPinnedPanel(options = {}) {
     }
   }
 
-  document.getElementById('btn-pinned-price').classList.toggle('hidden', !isSupervisor);
-
   document.querySelectorAll('#pinned-condiciones [data-cond]').forEach((btn) => {
     const val = btn.getAttribute('data-cond');
     btn.className = 'tonal-chip';
@@ -3771,6 +4188,7 @@ function renderPinnedPanel(options = {}) {
 
   renderZonasChips();
   syncPinnedNotaUI(false);
+  syncPinnedPrecioUI(false);
   updatePinnedLiveTotalsUI();
   renderPinnedHistory();
   syncKeypadAndInputMode({ focusOnSelect });
@@ -3782,6 +4200,10 @@ function handleKeypadPress(key) {
   const notaEl = document.getElementById('pinned-nota-input');
   if (notaEl && document.activeElement === notaEl) {
     notaEl.blur();
+  }
+  const precioEl = document.getElementById('pinned-precio-input');
+  if (precioEl && document.activeElement === precioEl) {
+    precioEl.blur();
   }
   vibrate(12);
   const item = state.pinned.item;
@@ -3829,7 +4251,17 @@ function handleKeypadPress(key) {
  * 10. GUARDADO OPTIMISTA (CERO ESPERAS + client_tx_id + COLA localStorage)
  * ============================================================================ */
 
-function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, formula = '', audioTexto = '', nota = '' }) {
+function saveCountOptimistic({
+  item,
+  cantidad,
+  condicion = 'BUENO',
+  ronda = 1,
+  formula = '',
+  audioTexto = '',
+  nota = '',
+  precio = null,
+  almacenPrecio = ''
+}) {
   if (!state.session) return false;
 
   const qty = roundNum(Number(cantidad), 4);
@@ -3854,6 +4286,13 @@ function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, f
     return false;
   }
 
+  const precioClean = (canUserEditStorePrice() && precio !== null && precio !== undefined && Number(precio) > 0)
+    ? roundNum(Number(precio), 2)
+    : null;
+  const targetPrecioStore = precioClean !== null
+    ? (almacenPrecio || getDefaultPriceStoreForSession())
+    : '';
+
   const txId = generateUUID();
   const zona = state.zonaActiva || CONFIG.DEFAULT_ZONAS[0];
   const notaClean = String(nota || '').trim().slice(0, 180);
@@ -3872,12 +4311,17 @@ function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, f
     condicion,
     ronda,
     nota: notaClean,
+    ...(precioClean !== null ? { precio: precioClean, almacen_precio: targetPrecioStore } : {}),
     usuario: state.session.usuario || '',
     fecha_hora: nowPeruString(),
     device_id: state.deviceId,
     device_alias: state.deviceAlias || state.deviceId,
     device_info: state.deviceInfo || ''
   };
+
+  if (precioClean !== null && targetPrecioStore) {
+    applyStorePriceToCatalogItem(item.c, targetPrecioStore, precioClean);
+  }
 
   state.txQueue.push(record);
   saveTxQueue();
@@ -3894,9 +4338,10 @@ function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, f
   renderPinnedPanel();
   renderTable();
 
+  const precioSuffix = precioClean !== null ? ` · S/ ${precioClean.toFixed(2)}` : '';
   playBeep('success');
   vibrate([30, 25, 30]);
-  showToast(`⏳ En cola: ${formatQty(qty)} ${item.u} (${item.c}) · ${zona}`, {
+  showToast(`⏳ En cola: ${formatQty(qty)} ${item.u} (${item.c}) · ${zona}${precioSuffix}`, {
     uuid: txId,
     codigo: item.c
   });
@@ -3908,18 +4353,70 @@ function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, f
   return true;
 }
 
+function resolveDraftPriceForCountSave() {
+  if (!state.pinned || !canUserEditStorePrice() || !state.pinned.precioDirty) {
+    return { ok: true, precio: null, almacenPrecio: '' };
+  }
+  const raw = String(state.pinned.precioDraft || '').trim();
+  if (!raw) {
+    return { ok: true, precio: null, almacenPrecio: '' };
+  }
+  const parsed = parseDraftPriceValue(raw);
+  if (parsed === null || isNaN(parsed) || parsed <= 0) {
+    playBeep('error');
+    showToast('El precio escrito en S/ no es válido. Corrígelo o bórralo antes de guardar.');
+    state.pinned.precioOpen = true;
+    syncPinnedPrecioUI(true);
+    return { ok: false, precio: null, almacenPrecio: '' };
+  }
+  const targetStore = state.pinned.precioAlmacen || getDefaultPriceStoreForSession();
+  const curPrice = getItemStorePrice(state.pinned.item, targetStore);
+  if (curPrice !== null && Math.abs(curPrice - parsed) < 0.005) {
+    return { ok: true, precio: null, almacenPrecio: '' };
+  }
+  if (!confirmExtremePriceVariation(curPrice, parsed, targetStore)) {
+    state.pinned.precioOpen = true;
+    syncPinnedPrecioUI(true);
+    return { ok: false, precio: null, almacenPrecio: '' };
+  }
+  return { ok: true, precio: parsed, almacenPrecio: targetStore };
+}
+
 function savePinnedProduct(forceZeroReconteo = false) {
   if (!state.pinned) return false;
   const { item, ronda, condicion, expr, audioTexto, nota } = state.pinned;
 
+  const draftPriceCheck = resolveDraftPriceForCountSave();
+  if (!draftPriceCheck.ok) return false;
+
   if (forceZeroReconteo && ronda >= 2) {
-    return saveCountOptimistic({ item, cantidad: 0, condicion, ronda, formula: 'CONFIRMAR_0', audioTexto, nota });
+    return saveCountOptimistic({
+      item,
+      cantidad: 0,
+      condicion,
+      ronda,
+      formula: 'CONFIRMAR_0',
+      audioTexto,
+      nota,
+      precio: draftPriceCheck.precio,
+      almacenPrecio: draftPriceCheck.almacenPrecio
+    });
   }
 
   const trimmed = String(expr || '').trim();
   if (!trimmed) {
     if (ronda >= 2) {
-      return saveCountOptimistic({ item, cantidad: 0, condicion, ronda, formula: 'CONFIRMAR_0', audioTexto, nota });
+      return saveCountOptimistic({
+        item,
+        cantidad: 0,
+        condicion,
+        ronda,
+        formula: 'CONFIRMAR_0',
+        audioTexto,
+        nota,
+        precio: draftPriceCheck.precio,
+        almacenPrecio: draftPriceCheck.almacenPrecio
+      });
     }
     playBeep('error');
     showToast('Ingresa una cantidad antes de guardar.');
@@ -3940,7 +4437,9 @@ function savePinnedProduct(forceZeroReconteo = false) {
     ronda,
     formula: ev.formula,
     audioTexto,
-    nota
+    nota,
+    precio: draftPriceCheck.precio,
+    almacenPrecio: draftPriceCheck.almacenPrecio
   });
 }
 
@@ -4595,6 +5094,10 @@ function preloadEntryIntoPinnedForm(item, entryData) {
   const zonaVal = String(entryData.zona || entryData.ubicacion || '').trim();
   const notaVal = String(entryData.nota || '').trim();
   const rondaVal = Math.max(1, Number(entryData.ronda) || 1);
+  const precioVal = entryData.precio !== undefined && Number(entryData.precio) > 0
+    ? roundNum(Number(entryData.precio), 2)
+    : null;
+  const precioAlmVal = String(entryData.almacen_precio || '').trim();
 
   if (zonaVal) setOrAddZona(zonaVal);
 
@@ -4611,6 +5114,12 @@ function preloadEntryIntoPinnedForm(item, entryData) {
     state.pinned.expr = expr;
     state.pinned.nota = notaVal;
     state.pinned.notaOpen = Boolean(notaVal);
+    if (precioVal !== null) {
+      state.pinned.precioAlmacen = precioAlmVal || getDefaultPriceStoreForSession();
+      state.pinned.precioDraft = precioVal.toFixed(2);
+      state.pinned.precioDirty = true;
+      state.pinned.precioOpen = true;
+    }
     state.pinned.audioTexto = entryData.audio_texto || '';
     renderPinnedPanel({ syncInputVal: true, focusOnSelect: true });
     renderTable({ preserveScroll: true });
@@ -4623,6 +5132,8 @@ function preloadEntryIntoPinnedForm(item, entryData) {
     initialFormula: formulaRaw,
     initialCondicion: condVal || 'BUENO',
     initialNota: notaVal,
+    initialPrecio: precioVal,
+    initialPrecioAlmacen: precioAlmVal,
     audioTexto: entryData.audio_texto || ''
   });
 }
@@ -4733,6 +5244,14 @@ function handleCorrectRecentAction(recentKey) {
 }
 
 function handleHistoryRowClick(e) {
+  const discardBtn = e.target.closest('[data-discard-tx]');
+  if (discardBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    promptDiscardQueueTx(discardBtn.getAttribute('data-discard-tx'));
+    return;
+  }
+
   const rowEl = e.target.closest('[data-history-edit="1"]');
   if (!rowEl || !state.session) return;
 
@@ -5068,6 +5587,7 @@ function escapeCsvCellClient(val) {
 function buildClientCsvFromReportData(report) {
   const k = report.kpis || {};
   const canSeeStock = report.ver_stock === true;
+  const includePrice = report.incluir_precio_tienda === true;
   const resumen = Array.isArray(report.resumen_productos) ? report.resumen_productos : [];
   const lines = [];
   const push = (arr) => lines.push(arr.map(escapeCsvCellClient).join(','));
@@ -5079,16 +5599,25 @@ function buildClientCsvFromReportData(report) {
   push(['Participantes', (k.participantes || []).map((p) => `${p.etiqueta} (${p.tomas}t)`).join(' | ') || 'Sin registros']);
   lines.push('');
 
-  push(canSeeStock
-    ? ['Codigo', 'Descripcion', 'Marca', 'Familia', 'Unidad', 'Total_Fisico', 'Sist.', 'Diferencia', 'Tomas', 'Condiciones', 'Zonas', 'Primera_Hora', 'Ultima_Hora', 'Usuarios', 'Notas']
-    : ['Codigo', 'Descripcion', 'Marca', 'Familia', 'Unidad', 'Total_Fisico', 'Tomas', 'Condiciones', 'Zonas', 'Primera_Hora', 'Ultima_Hora', 'Usuarios', 'Notas']);
+  const headers = ['Codigo', 'Descripcion', 'Marca', 'Familia', 'Unidad'];
+  if (includePrice) headers.push('Precio_Tienda');
+  headers.push('Total_Fisico');
+  if (canSeeStock) headers.push('Sist.', 'Diferencia');
+  headers.push('Tomas', 'Condiciones', 'Zonas', 'Primera_Hora', 'Ultima_Hora', 'Usuarios', 'Notas');
+  push(headers);
 
   resumen.forEach((p) => {
-    if (canSeeStock) {
-      push([p.codigo, p.descripcion, p.marca, p.familia, p.unidad, p.total_fisico, p.sist, p.diferencia, p.tomas, p.condiciones, p.zonas, p.primera_hora, p.ultima_hora, p.usuarios, p.notas]);
-    } else {
-      push([p.codigo, p.descripcion, p.marca, p.familia, p.unidad, p.total_fisico, p.tomas, p.condiciones, p.zonas, p.primera_hora, p.ultima_hora, p.usuarios, p.notas]);
+    const row = [p.codigo, p.descripcion, p.marca, p.familia, p.unidad];
+    if (includePrice) {
+      const prVal = p.precio_tienda;
+      row.push(typeof prVal === 'number' ? prVal.toFixed(2) : (prVal || ''));
     }
+    row.push(p.total_fisico);
+    if (canSeeStock) {
+      row.push(p.sist, p.diferencia);
+    }
+    row.push(p.tomas, p.condiciones, p.zonas, p.primera_hora, p.ultima_hora, p.usuarios, p.notas);
+    push(row);
   });
 
   return lines.join('\r\n');
@@ -5186,6 +5715,7 @@ async function exportInformeCsv() {
 function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
   const k = report.kpis || {};
   const canSeeStock = report.ver_stock === true;
+  const includePrice = report.incluir_precio_tienda === true;
   const resumen = Array.isArray(report.resumen_productos) ? report.resumen_productos : [];
   const parts = Array.isArray(k.participantes) ? k.participantes : [];
 
@@ -5228,7 +5758,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
 
   let rowsResHtml = '';
   if (resumen.length === 0) {
-    const colSpanRes = canSeeStock ? 12 : 10;
+    const colSpanRes = 10 + (canSeeStock ? 2 : 0) + (includePrice ? 1 : 0);
     rowsResHtml = `<tr><td colspan="${colSpanRes}" style="text-align:center;color:#64748B;padding:10px;">Sin productos inventariados en el filtro seleccionado.</td></tr>`;
   } else {
     resumen.forEach((p) => {
@@ -5242,6 +5772,9 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
       const horasTxt = (p.primera_hora && p.ultima_hora && p.primera_hora !== p.ultima_hora)
         ? `${p.primera_hora}–${p.ultima_hora}`
         : (p.ultima_hora || p.primera_hora || '—');
+      const precioTxt = typeof p.precio_tienda === 'number'
+        ? `S/ ${p.precio_tienda.toFixed(2)}`
+        : (p.precio_tienda ? String(p.precio_tienda) : '—');
 
       rowsResHtml += `
         <tr>
@@ -5249,6 +5782,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
           <td>${escapeHtml(p.descripcion)}</td>
           <td>${marcaFam}</td>
           <td>${escapeHtml(p.unidad)}</td>
+          ${includePrice ? `<td class="rpt-num">${escapeHtml(precioTxt)}</td>` : ''}
           <td class="rpt-num">${escapeHtml(formatQty(p.total_fisico))}</td>
           ${canSeeStock ? `<td class="rpt-num">${escapeHtml(formatQty(p.sist))}</td><td class="rpt-num">${escapeHtml(difTxt)}</td>` : ''}
           <td class="rpt-num">${p.tomas}</td>
@@ -5301,6 +5835,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
             <th>Descripción</th>
             <th style="width:110px;">Marca · (Familia)</th>
             <th style="width:34px;">Und</th>
+            ${includePrice ? '<th style="width:54px;text-align:right;">Precio Tienda</th>' : ''}
             <th style="width:54px;text-align:right;">Físico</th>
             ${canSeeStock ? '<th style="width:50px;text-align:right;">Sist.</th><th style="width:50px;text-align:right;">Dif.</th>' : ''}
             <th style="width:36px;text-align:right;">Tom.</th>
@@ -5554,10 +6089,10 @@ function bindEvents() {
 
     if (!state.session) return;
 
-    // Cerrar modales no críticos si hubiera alguno abierto (respetando solo confirmación de anulación)
+    // Cerrar modales no críticos si hubiera alguno abierto (respetando confirmaciones críticas)
     const openModalEl = getOpenModalElement();
     if (openModalEl) {
-      if (openModalEl.id === 'modal-corregir' || state.informe.exporting) {
+      if (openModalEl.id === 'modal-corregir' || openModalEl.id === 'modal-descartar-cola' || state.informe.exporting) {
         return;
       }
       openModalEl.classList.add('hidden');
@@ -5758,6 +6293,12 @@ function bindEvents() {
 
   document.getElementById('btn-sync-status').addEventListener('click', handleQueuePillClick);
   document.getElementById('btn-queue-pill').addEventListener('click', handleQueuePillClick);
+  document.getElementById('btn-queue-err-retry').addEventListener('click', () => processTxQueue(true));
+  document.getElementById('btn-queue-err-discard').addEventListener('click', (e) => {
+    const txId = e.currentTarget.getAttribute('data-tx-id');
+    if (txId) promptDiscardQueueTx(txId);
+  });
+  document.getElementById('btn-confirm-descartar-cola').addEventListener('click', confirmDiscardQueueTx);
 
   document.getElementById('supervisor-store-select').addEventListener('change', async (e) => {
     if (!state.session || state.session.rol !== 'SUPERVISOR') return;
@@ -5972,6 +6513,12 @@ function bindEvents() {
       renderTable({ preserveScroll: true });
       return;
     }
+    if (action === 'discard-blocked-tx') {
+      e.stopPropagation();
+      const txId = actionEl.getAttribute('data-tx-id');
+      if (txId) promptDiscardQueueTx(txId);
+      return;
+    }
     if (action === 'correct-recent') {
       e.stopPropagation();
       const recentKey = actionEl.getAttribute('data-recent-key');
@@ -6110,10 +6657,6 @@ function bindEvents() {
     });
   }
 
-  document.getElementById('btn-pinned-price').addEventListener('click', () => {
-    if (state.pinned) openSuggestPriceModal(state.pinned.item.c);
-  });
-
   document.getElementById('pinned-condiciones').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-cond]');
     if (!btn || !state.pinned) return;
@@ -6186,6 +6729,75 @@ function bindEvents() {
       else pinnedNotaInput.blur();
     }
   });
+
+  // --- Botón discreto S/ Precio por Tienda (colapsable 1 línea + Guardar S/ independiente de conteo) ---
+  const btnPanelPrecio = document.getElementById('btn-panel-precio');
+  const pinnedPrecioInput = document.getElementById('pinned-precio-input');
+  const pinnedPrecioSupSwitch = document.getElementById('pinned-precio-sup-switch');
+  const btnSaveInlinePrecio = document.getElementById('btn-save-inline-precio');
+
+  btnPanelPrecio.addEventListener('click', () => {
+    if (!state.pinned || !canUserEditStorePrice()) return;
+    state.pinned.precioOpen = !state.pinned.precioOpen;
+    if (state.pinned.precioOpen && !state.pinned.precioDirty) {
+      const targetStore = state.pinned.precioAlmacen || getDefaultPriceStoreForSession();
+      const curPrice = getItemStorePrice(state.pinned.item, targetStore);
+      state.pinned.precioDraft = curPrice !== null && curPrice > 0 ? curPrice.toFixed(2) : '';
+    }
+    syncPinnedPrecioUI(state.pinned.precioOpen);
+    if (!state.pinned.precioOpen) {
+      if (state.isDesktop) focusPinnedQtyInputOnDesktop();
+      else pinnedPrecioInput.blur();
+    }
+  });
+
+  pinnedPrecioSupSwitch.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-price-store]');
+    if (!chip || !state.pinned || !state.session || state.session.rol !== 'SUPERVISOR') return;
+    const nextStore = chip.getAttribute('data-price-store');
+    if (!nextStore || nextStore === state.pinned.precioAlmacen) return;
+    state.pinned.precioAlmacen = nextStore;
+    state.lastSupervisorPriceStore = nextStore;
+    const curPrice = getItemStorePrice(state.pinned.item, nextStore);
+    state.pinned.precioDraft = curPrice !== null && curPrice > 0 ? curPrice.toFixed(2) : '';
+    state.pinned.precioDirty = false;
+    vibrate(12);
+    syncPinnedPrecioUI(true);
+  });
+
+  pinnedPrecioInput.addEventListener('input', () => {
+    if (!state.pinned) return;
+    let cleaned = pinnedPrecioInput.value.replace(/,/g, '.').replace(/[^0-9.]/g, '');
+    const firstDot = cleaned.indexOf('.');
+    if (firstDot !== -1) {
+      const intPart = cleaned.slice(0, firstDot);
+      const decPart = cleaned.slice(firstDot + 1).replace(/\./g, '').slice(0, 2);
+      cleaned = intPart + '.' + decPart;
+    }
+    if (cleaned !== pinnedPrecioInput.value) {
+      pinnedPrecioInput.value = cleaned;
+    }
+    state.pinned.precioDraft = cleaned;
+    state.pinned.precioDirty = true;
+    syncPinnedPrecioUI(false);
+  });
+
+  pinnedPrecioInput.addEventListener('keydown', (e) => {
+    if (!state.pinned) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitInlineStorePrice();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      state.pinned.precioOpen = false;
+      syncPinnedPrecioUI(false);
+      if (state.isDesktop) focusPinnedQtyInputOnDesktop();
+      else pinnedPrecioInput.blur();
+    }
+  });
+
+  btnSaveInlinePrecio.addEventListener('click', submitInlineStorePrice);
 
   // --- Toggle Teclado Numérico 123 / ⌨ (preserva state.pinned.expr) ---
   document.getElementById('btn-toggle-keypad').addEventListener('click', () => {

@@ -653,8 +653,93 @@ button:disabled {
 }
 
 /* ============================================================================
- * 5. LIVE VOICE BAR & TOAST BAR
+ * 5. QUEUE ERROR RECOVERY BAR, LIVE VOICE BAR & TOAST BAR
  * ============================================================================ */
+
+.queue-error-bar {
+  flex-shrink: 0;
+  background: #FEF2F2;
+  border-bottom: 1px solid rgba(220, 38, 38, 0.22);
+  padding: 6px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.queue-error-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.queue-error-icon {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--danger);
+}
+
+.queue-error-text {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--danger-text);
+  line-height: 1.28;
+}
+
+.queue-error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.btn-queue-retry {
+  height: 25px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  background: #FFFFFF;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  color: var(--text-primary);
+  font-size: 10.5px;
+  font-weight: 750;
+}
+
+.btn-queue-retry:active {
+  background: var(--bg-subtle);
+}
+
+.btn-queue-discard {
+  height: 25px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  background: var(--danger);
+  color: #FFFFFF;
+  font-size: 10.5px;
+  font-weight: 750;
+}
+
+.btn-queue-discard:active {
+  opacity: 0.88;
+}
+
+.btn-inline-discard {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  background: var(--danger-soft);
+  border: 1px solid rgba(220, 38, 38, 0.28);
+  color: var(--danger-text);
+  font-size: 10px;
+  font-weight: 750;
+}
+
+.btn-inline-discard:hover {
+  background: #FECACA;
+}
 
 .live-voice-bar {
   flex-shrink: 0;
@@ -1836,32 +1921,49 @@ button:disabled {
   font-weight: 800;
 }
 
-/* Capture Actions Row (Single Save when keypad closed / Voz IA / Nota / Keypad Toggle) */
+/* Capture Actions Row (Single Save when keypad closed / Voz IA / Nota / Precio / Keypad Toggle) */
 .capture-actions-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.capture-actions-row.is-keypad-open {
+  flex-wrap: nowrap;
 }
 
 .capture-actions-row.is-keypad-open .btn-capture-ia,
-.capture-actions-row.is-keypad-open .btn-capture-nota {
-  flex: 1;
+.capture-actions-row.is-keypad-open .btn-capture-nota,
+.capture-actions-row.is-keypad-open .btn-capture-precio {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .capture-actions-row.is-keypad-open #btn-toggle-keypad {
-  min-width: 46px;
+  min-width: 40px;
+}
+
+@media (max-width: 430px) {
+  .capture-actions-row:not(.is-keypad-open) .btn-capture-save {
+    flex: 1 1 100%;
+  }
+  .capture-actions-row:not(.is-keypad-open) .btn-capture-tool {
+    flex: 1 1 auto;
+  }
 }
 
 .btn-capture-save {
-  flex: 1.3;
+  flex: 1.2 1 102px;
   height: 38px;
-  padding: 0 12px;
+  padding: 0 10px;
   border-radius: 11px;
   background: #CBD5E1;
   color: #64748B;
   border: 1px solid rgba(15, 23, 42, 0.08);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 800;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
   transition: transform 0.06s ease, box-shadow 0.06s ease, background-color 0.12s ease;
 }
@@ -1886,16 +1988,17 @@ button:disabled {
 .btn-capture-tool {
   flex-shrink: 0;
   height: 36px;
-  padding: 0 10px;
+  padding: 0 8px;
   border-radius: 10px;
   background: var(--bg-subtle);
   color: var(--text-primary);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3.5px;
   position: relative;
 }
 
@@ -1918,6 +2021,123 @@ button:disabled {
   background: var(--accent-soft);
   color: var(--accent-text);
   box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.26);
+}
+
+.btn-capture-tool.btn-capture-precio.has-precio:not(.is-open) {
+  background: #ECFDF5;
+  color: #065F46;
+  box-shadow: inset 0 0 0 1px rgba(5, 150, 105, 0.26);
+}
+
+.btn-capture-tool.btn-capture-precio.is-open {
+  background: var(--text-primary);
+  color: #FFFFFF;
+}
+
+.precio-collapse-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--divider-strong);
+  border-radius: 10px;
+  padding: 4px 6px;
+}
+
+.precio-store-label {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 750;
+  color: var(--text-secondary);
+  padding-left: 2px;
+  white-space: nowrap;
+}
+
+.precio-sup-switch {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  background: #E2E8F0;
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.precio-sup-chip {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--text-secondary);
+}
+
+.precio-sup-chip.is-active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-xs);
+}
+
+.precio-input-wrap {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--divider-strong);
+  border-radius: 8px;
+  padding: 0 8px;
+}
+
+.precio-input-wrap:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+}
+
+.precio-prefix {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 750;
+  color: var(--text-muted);
+}
+
+.precio-slim-input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 26px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 750;
+}
+
+.precio-slim-input::placeholder {
+  color: var(--text-faint);
+  font-weight: 500;
+}
+
+.precio-slim-input:focus {
+  outline: none;
+}
+
+.btn-save-precio-inline {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--text-primary);
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.btn-save-precio-inline:active:not(:disabled) {
+  transform: translateY(1px);
 }
 
 .nota-indicator-dot {
@@ -2329,6 +2549,7 @@ button:disabled {
 @media (min-width: 900px) {
   .top-header,
   .context-bar,
+  .queue-error-bar,
   .live-voice-bar,
   .toast-bar {
     padding-left: 16px;
@@ -2451,9 +2672,9 @@ button:disabled {
 
   .detail-panel {
     position: static;
-    flex: 0 0 clamp(350px, 37%, 450px);
-    width: clamp(350px, 37%, 450px);
-    max-width: 450px;
+    flex: 0 0 clamp(370px, 37.5%, 456px);
+    width: clamp(370px, 37.5%, 456px);
+    max-width: 456px;
     max-height: none;
     height: 100%;
     padding-top: 0;
