@@ -1,10 +1,10 @@
 /* ============================================================================
- * SERVICE WORKER — INVENTARIO IA PWA (v7)
+ * SERVICE WORKER — INVENTARIO IA PWA (v8)
  * Cachea el shell offline-safe (HTML + CSS puro + JS + Manifest) para operación
  * sin conexión en patio/almacén. Las llamadas POST a Apps Script van a red.
  * ============================================================================ */
 
-const CACHE_NAME = 'inv-tiendas-v7';
+const CACHE_NAME = 'inv-tiendas-v8';
 const APP_SHELL = [
   './',
   './index.html',

@@ -149,6 +149,15 @@
           </button>
           <button
             type="button"
+            id="btn-open-informe"
+            title="Informe del día (Exportar Excel / PDF)"
+            class="header-btn"
+          >
+            <span aria-hidden="true">📊</span>
+            <span class="header-btn-label">Informe</span>
+          </button>
+          <button
+            type="button"
             id="btn-logout"
             title="Cerrar sesión"
             class="header-btn"
@@ -172,9 +181,18 @@
 
         <div class="segmented-row no-select">
           <div id="filter-chips-bar" class="segmented-control" role="tablist">
-            <button type="button" data-filter="todos" class="filter-chip is-active truncate">Todos (0)</button>
-            <button type="button" data-filter="pendientes" class="filter-chip truncate">Pendientes (0)</button>
-            <button type="button" data-filter="contados" class="filter-chip truncate">Ya contados (0)</button>
+            <button type="button" data-filter="todos" class="filter-chip is-active truncate" title="Todos (F2)">
+              <span class="filter-chip-text truncate">Todos (0)</span>
+              <kbd class="kbd-hint">F2</kbd>
+            </button>
+            <button type="button" data-filter="pendientes" class="filter-chip truncate" title="Pendientes (F8)">
+              <span class="filter-chip-text truncate">Pendientes (0)</span>
+              <kbd class="kbd-hint">F8</kbd>
+            </button>
+            <button type="button" data-filter="contados" class="filter-chip truncate" title="Ya contados (F9)">
+              <span class="filter-chip-text truncate">Ya contados (0)</span>
+              <kbd class="kbd-hint">F9</kbd>
+            </button>
           </div>
           <button
             type="button"
@@ -220,6 +238,7 @@
                   autocomplete="off"
                   class="search-input"
                 >
+                <kbd id="search-kbd-hint" class="kbd-hint kbd-hint--search">F1</kbd>
                 <button
                   type="button"
                   id="btn-clear-search"
@@ -325,14 +344,31 @@
               <button type="button" id="btn-add-zona" class="btn-add-chip" title="Agregar zona">+</button>
             </div>
 
-            <!-- Acciones de captura: Guardar, Voz IA y Toggle Teclado 123 / ⌨ -->
-            <div class="capture-actions-row no-select">
-              <button type="button" id="btn-panel-save" class="btn-capture-save">✓ Guardar</button>
+            <!-- Acciones de captura: un único Guardar (solo si 123 está cerrado), Voz IA, Nota y Toggle 123 / ⌨ -->
+            <div id="capture-actions-row" class="capture-actions-row no-select">
+              <button type="button" id="btn-panel-save" class="btn-capture-save">✓ Guardar 0</button>
               <button type="button" id="btn-panel-ia" class="btn-capture-tool btn-capture-ia" title="Dictar cantidad con Voz IA">
                 <span id="panel-ia-icon">🎙</span>
                 <span id="panel-ia-label">Voz IA</span>
               </button>
+              <button type="button" id="btn-panel-nota" class="btn-capture-tool btn-capture-nota" title="Agregar observación opcional">
+                <span aria-hidden="true">📝</span>
+                <span>Nota</span>
+                <span id="panel-nota-dot" class="nota-indicator-dot hidden" aria-hidden="true"></span>
+              </button>
               <button type="button" id="btn-toggle-keypad" class="btn-capture-tool" title="Mostrar u ocultar teclado numérico 123">123</button>
+            </div>
+
+            <!-- Input delgado colapsable de 1 línea para observación opcional -->
+            <div id="pinned-nota-box" class="nota-collapse-box hidden">
+              <input
+                id="pinned-nota-input"
+                type="text"
+                maxlength="180"
+                autocomplete="off"
+                placeholder="Observación opcional (ej. falta tapa, en esquina...)"
+                class="nota-slim-input"
+              >
             </div>
 
             <!-- Teclado numérico propio en pantalla (cerrado en PC por defecto, abierto en celular por defecto) -->
@@ -341,7 +377,7 @@
                 <button type="button" data-num-key="7" class="num-key">7</button>
                 <button type="button" data-num-key="8" class="num-key">8</button>
                 <button type="button" data-num-key="9" class="num-key">9</button>
-                <button type="button" data-num-key="BACK" class="num-key num-key--util" title="Borrar último carácter">⌫</button>
+                <button type="button" data-num-key="BACK" class="num-key num-key--back" title="Borrar último carácter">⌫</button>
 
                 <button type="button" data-num-key="4" class="num-key">4</button>
                 <button type="button" data-num-key="5" class="num-key">5</button>
@@ -353,7 +389,7 @@
                 <button type="button" data-num-key="3" class="num-key">3</button>
                 <button type="button" data-num-key="-" class="num-key num-key--op" title="Restar">−</button>
 
-                <button type="button" id="btn-keypad-clear" data-num-key="CLEAR" class="num-key num-key--util" title="Limpiar cantidad">C</button>
+                <button type="button" id="btn-keypad-clear" data-num-key="CLEAR" class="num-key num-key--clear" title="Limpiar cantidad">C</button>
                 <button type="button" data-num-key="0" class="num-key">0</button>
                 <button type="button" id="btn-keypad-dot" data-num-key="." class="num-key" title="Punto decimal">.</button>
                 <button type="button" data-num-key="*" class="num-key num-key--op" title="Multiplicar">×</button>
@@ -574,6 +610,108 @@
       </div>
     </div>
   </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 8: INFORME DEL DÍA / BLOQUE (EXCEL .XLSX, CSV Y PDF IMPRIMIBLE) -->
+  <!-- ===================================================================== -->
+  <div id="modal-informe" class="modal-overlay hidden">
+    <div class="modal-dialog modal-dialog--wide">
+      <div class="modal-header">
+        <div style="min-width:0;">
+          <h2 class="modal-title">📊 Informe de Toma Física</h2>
+          <p id="informe-sub-bloque" class="modal-subtitle" style="color:var(--text-muted);font-weight:650;">Resumen de avance y exportación</p>
+        </div>
+        <button type="button" data-close-modal="modal-informe" class="btn-close-panel">×</button>
+      </div>
+
+      <p id="informe-queue-warn" class="alert-box alert-warn hidden"></p>
+
+      <!-- Filtros: Período (Fecha / Bloque completo) y Alcance (Tienda / Mis tomas) -->
+      <div class="report-filters-box">
+        <div class="report-filter-row">
+          <span class="field-label">Período</span>
+          <div id="informe-periodo-chips" class="segmented-control report-seg" role="group">
+            <button type="button" data-periodo="FECHA" class="filter-chip is-active">Fecha del día</button>
+            <button type="button" data-periodo="BLOQUE_COMPLETO" class="filter-chip">Bloque completo</button>
+          </div>
+        </div>
+
+        <div id="informe-fecha-row" class="report-date-row">
+          <input id="informe-fecha-input" type="date" class="input-control tabular-nums">
+          <button type="button" id="btn-informe-hoy" class="tonal-action-btn">Hoy</button>
+        </div>
+
+        <div class="report-filter-row">
+          <span class="field-label">Alcance</span>
+          <div id="informe-alcance-chips" class="segmented-control report-seg" role="group">
+            <button type="button" data-alcance="TIENDA" class="filter-chip is-active">Toda la tienda</button>
+            <button type="button" data-alcance="MI_TURNO" class="filter-chip">Solo mis tomas</button>
+          </div>
+        </div>
+
+        <div id="informe-sup-store-row" class="report-filter-row hidden">
+          <label for="informe-almacen-select" class="field-label">Almacén</label>
+          <select id="informe-almacen-select" class="input-control" style="height:32px;font-size:12px;">
+            <option value="TIENDA_2_FERRETERIA">Tienda 2 Ferretería</option>
+            <option value="TIENDA_4_PERFILES">Tienda 4 Perfiles</option>
+            <option value="SUPERVISOR">Ambas tiendas (T2 + T4)</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Vista previa resumida de KPIs -->
+      <div id="informe-preview-card" class="report-preview-card">
+        <div id="informe-loading" class="history-empty">Consultando KPIs del período...</div>
+        <div id="informe-kpi-content" class="hidden">
+          <div class="report-kpi-grid">
+            <div class="report-kpi-item">
+              <span class="report-kpi-label">Inicio</span>
+              <strong id="kpi-inicio" class="report-kpi-val tabular-nums">—</strong>
+            </div>
+            <div class="report-kpi-item">
+              <span class="report-kpi-label">Última toma</span>
+              <strong id="kpi-fin" class="report-kpi-val tabular-nums">—</strong>
+            </div>
+            <div class="report-kpi-item">
+              <span class="report-kpi-label">Duración</span>
+              <strong id="kpi-duracion" class="report-kpi-val tabular-nums">0 min</strong>
+            </div>
+            <div class="report-kpi-item">
+              <span class="report-kpi-label">Productos</span>
+              <strong id="kpi-productos" class="report-kpi-val report-kpi-val--ok tabular-nums">0</strong>
+            </div>
+            <div class="report-kpi-item">
+              <span class="report-kpi-label">Tomas</span>
+              <strong id="kpi-tomas" class="report-kpi-val tabular-nums">0</strong>
+            </div>
+            <div class="report-kpi-item">
+              <span class="report-kpi-label">Anulados</span>
+              <strong id="kpi-anulados" class="report-kpi-val tabular-nums">0</strong>
+            </div>
+          </div>
+          <div id="kpi-participantes" class="report-participants"></div>
+        </div>
+      </div>
+
+      <p id="informe-error" class="alert-box alert-error hidden"></p>
+
+      <!-- 3 botones limpios de exportación -->
+      <div class="report-export-actions">
+        <button type="button" id="btn-export-xlsx" class="btn-report-export btn-report-xlsx">
+          📥 Exportar Excel (.xlsx)
+        </button>
+        <button type="button" id="btn-export-pdf" class="btn-report-export btn-report-pdf">
+          🖨 Exportar PDF / Imprimir
+        </button>
+        <button type="button" id="btn-export-csv" class="btn-report-export btn-report-csv">
+          📄 Descargar CSV (Excel)
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Contenedor oculto de respaldo para impresión A4 directa en PWA móvil si window.open se bloquea -->
+  <div id="print-report-root" class="print-report-root" aria-hidden="true"></div>
 
   <script src="./app.js"></script>
 </body>

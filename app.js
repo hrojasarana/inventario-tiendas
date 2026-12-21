@@ -1,13 +1,14 @@
 /* ============================================================================
- * INVENTARIO IA — PWA RESPONSIVE DE ALTA DENSIDAD (v7)
+ * INVENTARIO IA — PWA RESPONSIVE DE ALTA DENSIDAD (v8)
  * Conectada a backend/Code.gs (Google Apps Script Web App)
  *
  * - POST con Content-Type: text/plain;charset=utf-8 y JSON.stringify(...)
  * - Offline-safe con styles.css puro (sin CDN externos)
- * - Responsive: Split-Screen 60/40 en PC (>= 900px) y Bottom Sheet en móvil (< 900px)
- * - Teclado diferenciado: físico auto-enfocado + flechas globales tipo Excel en PC / keypad 123 en móvil
+ * - Responsive: Split-Screen 60/40 en PC (>= 900px) y Bottom Sheet 97dvh en móvil (< 900px)
+ * - Teclado diferenciado: atajos F1/F2/F8/F9 + flechas tipo Excel en PC / keypad 123 alto relieve en móvil
  * - Voz IA unificada: grabación mono 16 kbps (MediaRecorder) -> interpretar_audio (Gemini)
- * - Buscador ferretero estricto (AND -> N-1) + entrada "cantidad + producto" + debounce 90ms
+ * - Buscador ferretero estricto (AND -> N-1) + código+nombre + "cantidad + producto" + debounce 90ms
+ * - Ya contados ordenado descendente por última toma (ts) + Nota opcional por producto + Informe del Día (XLSX/CSV/PDF)
  * - IndexedDB separado: catalogo_cache vs acumulado_cache (cero reescrituras de ~1,700 ítems)
  * - Idempotencia estricta por client_tx_id en inv_ia_tx_queue
  * ============================================================================ */
@@ -108,7 +109,19 @@ const state = {
   isDesktop: desktopMql.matches,
   keypadOpen: !desktopMql.matches,
   keypadUserToggled: false,
-  pinned: null, // { item, ronda, ubicacionesRonda1, condicion, expr: '', decWarning: '', audioTexto: '', logData: null, logLoading: false }
+  pinned: null, // { item, ronda, ubicacionesRonda1, condicion, expr: '', nota: '', notaOpen: false, decWarning: '', audioTexto: '', logData: null, logLoading: false }
+
+  // Estado del modal Informe del Día (v8)
+  informe: {
+    periodo: 'FECHA', // 'FECHA' | 'BLOQUE_COMPLETO'
+    fecha: '',
+    alcance: 'TIENDA', // 'TIENDA' | 'MI_TURNO'
+    almacen: '',
+    loading: false,
+    exporting: false,
+    data: null,
+    dataKey: ''
+  },
 
   // Motor de Voz IA (MediaRecorder mono 16 kbps -> interpretar_audio)
   mediaRecorder: null,
@@ -376,6 +389,53 @@ function formatFechaHoraHistorial(fechaHoraStr, includeFullDateAlways = false) {
   if (ymd === hoyYmd) return `Hoy ${hh}:${min}`;
   if (ymd === ayerYmd) return `Ayer ${hh}:${min}`;
   return `${dd}/${mm}/${yyyy.slice(-2)} ${hh}:${min}`;
+}
+
+/**
+ * Convierte un timestamp del servidor o local ("yyyy-MM-dd HH:mm:ss", "dd/MM/yyyy HH:mm:ss" o número epoch)
+ * a milisegundos epoch (zona horaria Perú -05:00) para ordenar "Ya contados" del más reciente al más antiguo.
+ */
+function parsePeruTimestampMs(val) {
+  if (typeof val === 'number') return isFinite(val) ? val : 0;
+  const s = String(val || '').trim();
+  if (!s) return 0;
+  if (/^\d{12,14}$/.test(s)) return Number(s) || 0;
+
+  const pad = (n) => String(n).padStart(2, '0');
+  const mIso = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (mIso) {
+    const isoStr = `${mIso[1]}-${mIso[2]}-${mIso[3]}T${pad(mIso[4] || 0)}:${pad(mIso[5] || 0)}:${pad(mIso[6] || 0)}-05:00`;
+    const ms = Date.parse(isoStr);
+    return isNaN(ms) ? 0 : ms;
+  }
+
+  const mLat = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (mLat) {
+    const isoStr = `${mLat[3]}-${pad(mLat[2])}-${pad(mLat[1])}T${pad(mLat[4] || 0)}:${pad(mLat[5] || 0)}:${pad(mLat[6] || 0)}-05:00`;
+    const ms = Date.parse(isoStr);
+    return isNaN(ms) ? 0 : ms;
+  }
+
+  const parsed = Date.parse(s);
+  return isNaN(parsed) ? 0 : parsed;
+}
+
+/**
+ * Etiqueta micro-discreta para la celda Cont. ("Hoy 12:53", "Ayer 18:10" o "19/12 09:15").
+ */
+function formatUltimaTomaMicro(tsVal) {
+  if (!tsVal) return '';
+  let raw = tsVal;
+  if (typeof raw === 'number' && isFinite(raw) && raw > 0) {
+    const utcMs = raw;
+    const peru = new Date(utcMs - 5 * 3600000);
+    const pad = (n) => String(n).padStart(2, '0');
+    raw = `${peru.getUTCFullYear()}-${pad(peru.getUTCMonth() + 1)}-${pad(peru.getUTCDate())} ${pad(peru.getUTCHours())}:${pad(peru.getUTCMinutes())}:${pad(peru.getUTCSeconds())}`;
+  }
+  const fullLabel = formatFechaHoraHistorial(raw, false);
+  if (!fullLabel || fullLabel === '--:--') return '';
+  // Acortar "DD/MM/AA HH:MM" a "DD/MM HH:MM" para caber en 1 micro-línea en Cont.
+  return fullLabel.replace(/^(\d{2}\/\d{2})\/\d{2}\s+/, '$1 ');
 }
 
 function getBatchStepForCurrentView() {
@@ -1022,8 +1082,20 @@ function getPendingByCode() {
     }
     const cod = tx.codigo;
     const qty = Number(tx.cantidad) || 0;
+    const txTs = String(tx.fecha_hora || '').trim();
+    const txMs = parsePeruTimestampMs(txTs) || (i + 1);
+
     if (!byCode[cod]) {
-      byCode[cod] = { t: qty, n: 1, hasError: Boolean(tx.lastError), lastError: tx.lastError || '', hasReconteo: tx.ronda >= 2, items: [tx] };
+      byCode[cod] = {
+        t: qty,
+        n: 1,
+        hasError: Boolean(tx.lastError),
+        lastError: tx.lastError || '',
+        hasReconteo: tx.ronda >= 2,
+        maxMs: txMs,
+        latestTs: txTs,
+        items: [tx]
+      };
     } else {
       if (tx.ronda >= 2) {
         byCode[cod].t = qty;
@@ -1033,6 +1105,10 @@ function getPendingByCode() {
         byCode[cod].t = roundNum(byCode[cod].t + qty, 4);
         byCode[cod].n += 1;
       }
+      if (txMs >= byCode[cod].maxMs) {
+        byCode[cod].maxMs = txMs;
+        if (txTs) byCode[cod].latestTs = txTs;
+      }
       if (tx.lastError) {
         byCode[cod].hasError = true;
         byCode[cod].lastError = tx.lastError;
@@ -1041,6 +1117,23 @@ function getPendingByCode() {
     }
   }
   return byCode;
+}
+
+/**
+ * Obtiene el mayor timestamp entre `ts` confirmado por el servidor y cualquier pendiente local en `inv_ia_tx_queue`.
+ */
+function getLatestCountMetaForCode(cod, pendingByCode) {
+  const srv = state.acumuladoMap[cod];
+  const pend = pendingByCode ? pendingByCode[cod] : null;
+  const srvTs = srv && srv.ts ? String(srv.ts) : '';
+  const srvMs = srv ? (srv.tsMs || parsePeruTimestampMs(srvTs)) : 0;
+  const pendMs = pend ? (pend.maxMs || 0) : 0;
+  const pendTs = pend && pend.latestTs ? String(pend.latestTs) : '';
+
+  if (pendMs > srvMs) {
+    return { maxMs: pendMs, ts: pendTs || srvTs };
+  }
+  return { maxMs: srvMs, ts: srvTs || pendTs };
 }
 
 /**
@@ -1146,6 +1239,15 @@ function queryCatalogView() {
   }
 
   if (!hasSearch) {
+    if (filterMode === 'contados' && plainList.length > 1) {
+      const pendingMapForSort = getPendingByCode();
+      plainList.sort((a, b) => {
+        const bMs = getLatestCountMetaForCode(b.c, pendingMapForSort).maxMs;
+        const aMs = getLatestCountMetaForCode(a.c, pendingMapForSort).maxMs;
+        if (bMs !== aMs) return bMs - aMs;
+        return a.c.localeCompare(b.c);
+      });
+    }
     return {
       results: plainList.slice(0, state.resultLimit),
       totalMatches: plainList.length,
@@ -1160,11 +1262,25 @@ function queryCatalogView() {
   const useRelaxed = strictPool.length === 0 && relaxedPool.length > 0;
   const pool = useRelaxed ? relaxedPool : strictPool;
 
-  pool.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    if (b.item.st !== a.item.st) return b.item.st - a.item.st;
-    return a.item.c.localeCompare(b.item.c);
-  });
+  if (filterMode === 'contados') {
+    const pendingMapForSort = getPendingByCode();
+    pool.sort((a, b) => {
+      const aPrio = Boolean(priorityItem && a.item.c === priorityItem.c);
+      const bPrio = Boolean(priorityItem && b.item.c === priorityItem.c);
+      if (aPrio !== bPrio) return bPrio ? 1 : -1;
+      const bMs = getLatestCountMetaForCode(b.item.c, pendingMapForSort).maxMs;
+      const aMs = getLatestCountMetaForCode(a.item.c, pendingMapForSort).maxMs;
+      if (bMs !== aMs) return bMs - aMs;
+      if (b.score !== a.score) return b.score - a.score;
+      return a.item.c.localeCompare(b.item.c);
+    });
+  } else {
+    pool.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.item.st !== a.item.st) return b.item.st - a.item.st;
+      return a.item.c.localeCompare(b.item.c);
+    });
+  }
 
   const topExact = pool.length > 0 && !useRelaxed && (pool[0].isExact || pool.length === 1);
 
@@ -1354,11 +1470,14 @@ function normalizeServerMap(rawMap) {
     const zonaVal = entry.z !== undefined
       ? String(entry.z || '')
       : (Array.isArray(entry.ubicaciones) ? entry.ubicaciones.join(', ') : '');
+    const tsVal = entry.ts !== undefined ? String(entry.ts || '').trim() : '';
     map[cod] = {
       t: roundNum(tVal, 4),
       n: Math.max(1, Math.round(nVal)),
       u: String(entry.u || '').trim(),
-      z: zonaVal
+      z: zonaVal,
+      ts: tsVal,
+      tsMs: parsePeruTimestampMs(tsVal)
     };
   });
   return map;
@@ -1481,6 +1600,7 @@ async function processTxQueue(manualRetry = false) {
           cantidad: tx.cantidad,
           condicion: tx.condicion || 'BUENO',
           ronda: tx.ronda || 1,
+          nota: tx.nota || '',
           fecha_hora: tx.fecha_hora || nowPeruString(),
           device_id: tx.device_id || state.deviceId,
           device_alias: tx.device_alias || state.deviceAlias || state.deviceId,
@@ -1502,6 +1622,7 @@ async function processTxQueue(manualRetry = false) {
             formula: payloadTx.formula || '',
             condicion: payloadTx.condicion || 'BUENO',
             zona: payloadTx.zona || '',
+            nota: payloadTx.nota || '',
             usuario: state.session.usuario || '',
             device_alias: payloadTx.device_alias || '',
             device_id: payloadTx.device_id || ''
@@ -1518,11 +1639,17 @@ async function processTxQueue(manualRetry = false) {
           const tomasReal = (Number.isFinite(tomasSrv) && tomasSrv > 0)
             ? Math.round(tomasSrv)
             : (prevServer ? prevServer.n : 1);
+          const candidateTs = String(res.fecha_hora || payloadTx.fecha_hora || '').trim();
+          const candidateMs = parsePeruTimestampMs(candidateTs);
+          const prevMs = prevServer ? (prevServer.tsMs || parsePeruTimestampMs(prevServer.ts)) : 0;
+          const bestTs = candidateMs >= prevMs ? (candidateTs || (prevServer ? prevServer.ts : '')) : (prevServer ? prevServer.ts : '');
           state.acumuladoMap[tx.codigo] = {
             t: roundNum(totalSrv, 4),
             n: tomasReal,
             u: state.session.usuario,
-            z: payloadTx.zona || ''
+            z: payloadTx.zona || '',
+            ts: bestTs,
+            tsMs: Math.max(candidateMs, prevMs)
           };
           acumuladoChanged = true;
         } else if (!stillPendingForCode) {
@@ -1836,7 +1963,8 @@ function buildHistoryTotalizerData(codigo, logData, pendingForCode, serverEntry)
 }
 
 /**
- * Fila compacta del historial con fecha/día + hora, fórmula intacta y clic directo si es editable.
+ * Fila compacta del historial en 2 micro-líneas (evita truncar BUENO/DAÑADO en móvil)
+ * + nota opcional en tono tenue debajo solo cuando exista + clic directo si es editable.
  */
 function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
   const fechaLabel = formatFechaHoraHistorial(it.fecha_hora, false);
@@ -1845,10 +1973,12 @@ function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
   const aliasPart = it.device_alias ? ` [${it.device_alias}]` : '';
   const zonaPart = it.zona || it.ubicacion || 'Sin zona';
   const condPart = (it.condicion || 'BUENO').toUpperCase();
+  const condCls = condPart === 'BUENO' ? 'history-cond-text' : 'history-cond-text history-cond-text--warn';
+  const notaTxt = String(it.nota || '').trim();
   const calc = String(it.calculo || it.formula || '').trim();
   const qtyNum = Number(it.cantidad) || 0;
   const qtySign = qtyNum >= 0 ? '+' : '';
-  const rondaTag = Number(it.ronda) >= 2 ? '<span class="micro-tag micro-tag-err" style="margin-right:4px;">R2</span>' : '';
+  const rondaTag = Number(it.ronda) >= 2 ? '<span class="micro-tag micro-tag-err">R2</span>' : '';
   const codigo = String(it.codigo || codigoContext || '').trim();
   const editable = canUserEditHistoryItem(it, isPending);
 
@@ -1859,6 +1989,9 @@ function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
     : '';
   const editIconHtml = editable
     ? '<span class="history-edit-icon" title="Editar / corregir toma">✎</span>'
+    : '';
+  const notaLineHtml = notaTxt
+    ? `<div class="history-line-note">📝 ${escapeHtml(notaTxt)}</div>`
     : '';
 
   if (isPending) {
@@ -1873,10 +2006,20 @@ function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
 
     return `
       <div class="${rowCls}"${editAttrs} title="${escapeHtml(titleTxt)}">
-        <div class="history-row-main truncate">
-          <span class="${badgeCls}" style="margin-right:4px;">${badgeTxt}</span>
-          ${rondaTag}<span class="history-date-tag">${escapeHtml(fechaLabel)}</span> · ${escapeHtml(user + aliasPart)} · ${escapeHtml(zonaPart)} · ${escapeHtml(condPart)}
-          ${hasErr ? `<span style="color:var(--danger-text);font-weight:700;"> (${escapeHtml(it.lastError)})</span>` : ''}
+        <div class="history-row-main">
+          <div class="history-line-1">
+            <span class="${badgeCls}">${badgeTxt}</span>
+            ${rondaTag}<span class="history-date-tag">${escapeHtml(fechaLabel)}</span>
+            <span>·</span>
+            <span class="truncate" style="color:var(--text-primary);font-weight:650;">${escapeHtml(user + aliasPart)}</span>
+          </div>
+          <div class="history-line-2">
+            <span>${escapeHtml(zonaPart)}</span>
+            <span>·</span>
+            <span class="${condCls}">${escapeHtml(condPart)}</span>
+            ${hasErr ? `<span style="color:var(--danger-text);font-weight:700;">(${escapeHtml(it.lastError)})</span>` : ''}
+          </div>
+          ${notaLineHtml}
         </div>
         <div class="history-row-right">
           <div class="history-row-qty" style="color:${qtyColor};">
@@ -1894,8 +2037,18 @@ function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
 
   return `
     <div class="${rowCls}"${editAttrs} title="${escapeHtml(titleTxt)}">
-      <div class="history-row-main truncate">
-        ${rondaTag}<span class="history-date-tag">${escapeHtml(fechaLabel)}</span> · <span style="color:var(--text-primary);font-weight:650;">${escapeHtml(user + aliasPart)}</span> · ${escapeHtml(zonaPart)} · ${escapeHtml(condPart)}
+      <div class="history-row-main">
+        <div class="history-line-1">
+          ${rondaTag}<span class="history-date-tag">${escapeHtml(fechaLabel)}</span>
+          <span>·</span>
+          <span class="truncate" style="color:var(--text-primary);font-weight:650;">${escapeHtml(user + aliasPart)}</span>
+        </div>
+        <div class="history-line-2">
+          <span>${escapeHtml(zonaPart)}</span>
+          <span>·</span>
+          <span class="${condCls}">${escapeHtml(condPart)}</span>
+        </div>
+        ${notaLineHtml}
       </div>
       <div class="history-row-right">
         <div class="history-row-qty">
@@ -2155,13 +2308,57 @@ function updateFilterChipsDOM(counts) {
     pendientes: `Pendientes (${counts.pendientes})`,
     contados: `Ya contados (${counts.contados})`
   };
+  const kbds = {
+    todos: 'F2',
+    pendientes: 'F8',
+    contados: 'F9'
+  };
 
   document.querySelectorAll('#filter-chips-bar .filter-chip').forEach((btn) => {
     const mode = btn.getAttribute('data-filter');
-    btn.textContent = labels[mode] || mode;
+    const txtSpan = btn.querySelector('.filter-chip-text');
+    if (txtSpan) {
+      txtSpan.textContent = labels[mode] || mode;
+    } else {
+      btn.innerHTML = `<span class="filter-chip-text truncate">${escapeHtml(labels[mode] || mode)}</span><kbd class="kbd-hint">${kbds[mode] || ''}</kbd>`;
+    }
     btn.classList.toggle('is-active', mode === state.activeFilter);
   });
   updateQueueInlineBadge();
+}
+
+function setActiveCatalogFilter(nextFilter, options = {}) {
+  const { focusSearch = false, selectSearch = false } = options;
+  const changedTab = state.activeTab !== 'conteo';
+  const changedFilter = state.activeFilter !== nextFilter;
+
+  state.activeFilter = nextFilter;
+  if (changedFilter || changedTab) {
+    state.resultLimit = getBatchStepForCurrentView();
+    state.pendingKbReset = true;
+  }
+
+  if (changedTab) {
+    switchTab('conteo');
+  } else {
+    renderTable();
+  }
+
+  if (state.isDesktop) {
+    if (focusSearch) {
+      focusSearchInputOnDesktop(selectSearch);
+    } else {
+      const activeEl = document.activeElement;
+      const searchEl = document.getElementById('search-input');
+      const qtyEl = document.getElementById('pinned-qty-input');
+      if (activeEl && activeEl !== searchEl && activeEl !== qtyEl && (activeEl.tagName === 'BUTTON' || activeEl.tagName === 'SELECT')) {
+        const scrollBox = document.querySelector('#view-conteo .catalog-table-scroll');
+        if (scrollBox) {
+          try { scrollBox.focus({ preventScroll: true }); } catch (_) {}
+        }
+      }
+    }
+  }
 }
 
 function renderFilterChips() {
@@ -2250,6 +2447,7 @@ function getRecentInventoriedItems(limit = 3) {
       condicion: tx.condicion || 'BUENO',
       ronda: Number(tx.ronda) || 1,
       zona: tx.zona || tx.ubicacion || '',
+      nota: tx.nota || '',
       usuario: tx.usuario || (state.session ? state.session.usuario : ''),
       device_alias: tx.device_alias || state.deviceAlias || '',
       audio_texto: tx.audio_texto || ''
@@ -2277,6 +2475,7 @@ function getRecentInventoriedItems(limit = 3) {
       condicion: u.condicion || 'BUENO',
       ronda: 1,
       zona: u.zona || '',
+      nota: u.nota || '',
       usuario: u.usuario || '',
       device_alias: u.device_alias || '',
       audio_texto: ''
@@ -2467,6 +2666,8 @@ function navigateTableByKeyboard(delta) {
       ubicacionesRonda1: [],
       condicion: (vp && vp.condicion) ? vp.condicion : 'BUENO',
       expr,
+      nota: '',
+      notaOpen: false,
       decWarning: '',
       audioTexto: (vp && vp.audioTexto) ? vp.audioTexto : '',
       logData: null,
@@ -2658,14 +2859,23 @@ function renderTable(options = {}) {
 
       const microParts = [item.c, item.m, item.u].filter(Boolean).join(' · ');
       const famHtml = item.f
-        ? `<span class="prod-fam-inline truncate" title="${escapeHtml(item.f)}">${escapeHtml(item.f)}</span>`
+        ? `<span aria-hidden="true">·</span><span class="prod-fam-inline truncate" title="(${escapeHtml(item.f)})">(${escapeHtml(item.f)})</span>`
         : '';
       const sistText = verStock ? formatStockSistema(item, isSupervisor) : '';
+      const latestMeta = (hasConfirmed || pend) ? getLatestCountMetaForCode(item.c, pendingByCode) : null;
+      const lastTimeMicro = (latestMeta && latestMeta.ts) ? formatUltimaTomaMicro(latestMeta.ts) : '';
 
       let contHtml = '';
       if (hasConfirmed && !pend) {
-        const tomasSub = acum.n > 1 ? `<div class="cont-sub-tomas">${acum.n}t</div>` : '';
-        contHtml = `<div class="cont-val-ok">${escapeHtml(formatQty(acum.t))}</div>${tomasSub}`;
+        let subParts = '';
+        if (acum.n > 1 && lastTimeMicro) {
+          subParts = `<div class="cont-sub-row"><span class="cont-sub-tomas">${acum.n}t</span><span class="cont-sub-time">· ${escapeHtml(lastTimeMicro)}</span></div>`;
+        } else if (acum.n > 1) {
+          subParts = `<div class="cont-sub-row"><span class="cont-sub-tomas">${acum.n}t</span></div>`;
+        } else if (lastTimeMicro) {
+          subParts = `<div class="cont-sub-row"><span class="cont-sub-time">${escapeHtml(lastTimeMicro)}</span></div>`;
+        }
+        contHtml = `<div class="cont-val-ok">${escapeHtml(formatQty(acum.t))}</div>${subParts}`;
       } else if (hasConfirmed && pend) {
         const pendIcon = pend.hasError ? '⚠' : '⏳';
         const errCls = pend.hasError ? ' cont-val-err' : '';
@@ -2674,8 +2884,10 @@ function renderTable(options = {}) {
       } else if (!hasConfirmed && pend) {
         const pendIcon = pend.hasError ? '⚠' : '⏳';
         const errCls = pend.hasError ? ' cont-val-err' : '';
-        const pendTomas = pend.n > 1 ? `<div class="cont-val-pend${errCls}" style="font-size:9.5px;">${pend.n}p</div>` : '';
-        contHtml = `<div class="cont-val-pend${errCls}">${pendIcon}${escapeHtml(formatQty(pend.t))}</div>${pendTomas}`;
+        const pendSub = pend.n > 1
+          ? `<div class="cont-val-pend${errCls}" style="font-size:9.5px;">${pend.n}p${lastTimeMicro ? ' · ' + escapeHtml(lastTimeMicro) : ''}</div>`
+          : (lastTimeMicro ? `<div class="cont-sub-row"><span class="cont-sub-time">${escapeHtml(lastTimeMicro)}</span></div>` : '');
+        contHtml = `<div class="cont-val-pend${errCls}">${pendIcon}${escapeHtml(formatQty(pend.t))}</div>${pendSub}`;
       } else {
         contHtml = '<div class="cont-val-empty">—</div>';
       }
@@ -2805,6 +3017,7 @@ function renderReconteoList() {
       ? entry.ubicaciones_ronda1.join(', ')
       : 'Sin ubicación R1';
 
+    const famRecHtml = item.f ? ` · <span class="prod-fam-inline">(${escapeHtml(item.f)})</span>` : '';
     html += `
       <button
         type="button"
@@ -2813,7 +3026,7 @@ function renderReconteoList() {
       >
         <div style="min-width:0;flex:1;">
           <div class="prod-desc line-clamp-2">${escapeHtml(item.d)}</div>
-          <div class="prod-meta truncate">${escapeHtml(item.c)} · ${escapeHtml(item.u)} · <span style="color:var(--danger-text);font-weight:700;">📍 ${escapeHtml(ubics)}</span></div>
+          <div class="prod-meta truncate">${escapeHtml(item.c)} · ${escapeHtml(item.u)}${famRecHtml} · <span style="color:var(--danger-text);font-weight:700;">📍 ${escapeHtml(ubics)}</span></div>
         </div>
         <span class="reconteo-badge">R2 →</span>
       </button>`;
@@ -2901,29 +3114,78 @@ function updatePinnedLiveTotalsUI() {
 
   document.getElementById('pinned-total-display').textContent = displayVal;
 
-  const canSave = (ev.isComplete && (ev.value !== 0 || ronda >= 2)) || (!expr && ronda >= 2);
+  const isPositiveReady = ev.isComplete && ev.value > 0;
+  const isExplicitZeroReconteo = ronda >= 2 && String(expr || '').trim() === '0';
+  const canSave = (ev.isComplete && ev.value !== 0) || isExplicitZeroReconteo;
   const btnPanelSave = document.getElementById('btn-panel-save');
   const btnKeypadSave = document.getElementById('btn-keypad-save');
 
-  btnPanelSave.textContent = ev.hasValue ? `✓ Guardar ${displayVal}` : '✓ Guardar';
-  btnPanelSave.disabled = !canSave && !(ronda >= 2 && expr === '0');
+  const saveLabel = `✓ Guardar ${displayVal}`;
+  btnPanelSave.textContent = saveLabel;
+  btnPanelSave.disabled = !canSave;
+  btnPanelSave.classList.toggle('is-ready', isPositiveReady);
 
-  btnKeypadSave.textContent = `✓ Guardar ${displayVal}`;
-  btnKeypadSave.disabled = !canSave && !(ronda >= 2 && expr === '0');
+  btnKeypadSave.textContent = saveLabel;
+  btnKeypadSave.disabled = !canSave;
+  btnKeypadSave.classList.toggle('is-ready', isPositiveReady);
 }
 
 /**
- * Sincroniza visibilidad del teclado 123 e inputmode del campo de cantidad
- * respetando PC (>= 900px) vs Celular (< 900px) sin borrar lo escrito.
+ * Sincroniza el botón discreto "Nota", su punto indicador y el input delgado colapsable.
+ */
+function syncPinnedNotaUI(focusInput = false) {
+  const btnNota = document.getElementById('btn-panel-nota');
+  const dotEl = document.getElementById('panel-nota-dot');
+  const boxEl = document.getElementById('pinned-nota-box');
+  const inputEl = document.getElementById('pinned-nota-input');
+  if (!btnNota || !dotEl || !boxEl || !inputEl) return;
+
+  if (!state.pinned) {
+    inputEl.value = '';
+    boxEl.classList.add('hidden');
+    dotEl.classList.add('hidden');
+    btnNota.classList.remove('is-open', 'has-nota');
+    return;
+  }
+
+  const notaStr = String(state.pinned.nota || '');
+  const hasNota = notaStr.trim().length > 0;
+  const isOpen = Boolean(state.pinned.notaOpen);
+
+  if (inputEl.value !== notaStr) {
+    inputEl.value = notaStr;
+  }
+  boxEl.classList.toggle('hidden', !isOpen);
+  dotEl.classList.toggle('hidden', !hasNota);
+  btnNota.classList.toggle('is-open', isOpen);
+  btnNota.classList.toggle('has-nota', hasNota);
+
+  if (focusInput && isOpen) {
+    requestAnimationFrame(() => {
+      inputEl.focus();
+      const len = inputEl.value.length;
+      try { inputEl.setSelectionRange(len, len); } catch (_) {}
+    });
+  }
+}
+
+/**
+ * Sincroniza visibilidad del teclado 123, garantiza UN ÚNICO botón Guardar visible a la vez
+ * e inputmode del campo de cantidad respetando PC (>= 900px) vs Celular (< 900px) sin borrar lo escrito.
  */
 function syncKeypadAndInputMode(options = {}) {
   const { focusOnSelect = false, focusAfterToggle = false } = options;
   const qtyInput = document.getElementById('pinned-qty-input');
   const keypadBox = document.getElementById('keypad-box');
   const btnToggle = document.getElementById('btn-toggle-keypad');
+  const actionsRow = document.getElementById('capture-actions-row');
+  const btnPanelSave = document.getElementById('btn-panel-save');
   if (!qtyInput || !keypadBox || !btnToggle || !state.pinned) return;
 
+  // Regla v8: jamás mostrar 2 botones Guardar simultáneamente
   keypadBox.classList.toggle('hidden', !state.keypadOpen);
+  if (btnPanelSave) btnPanelSave.classList.toggle('hidden', state.keypadOpen);
+  if (actionsRow) actionsRow.classList.toggle('is-keypad-open', state.keypadOpen);
   btnToggle.classList.toggle('is-active', state.keypadOpen);
 
   if (state.isDesktop) {
@@ -2971,6 +3233,7 @@ function pinProduct(item, options = {}) {
     initialQty = null,
     initialFormula = '',
     initialCondicion = 'BUENO',
+    initialNota = '',
     audioTexto = '',
     scrollHistory = false
   } = options;
@@ -2991,12 +3254,15 @@ function pinProduct(item, options = {}) {
     state.keypadOpen = !state.isDesktop;
   }
 
+  const cleanNota = String(initialNota || '').trim();
   state.pinned = {
     item,
     ronda,
     ubicacionesRonda1,
     condicion: initialCondicion || 'BUENO',
     expr,
+    nota: cleanNota,
+    notaOpen: Boolean(cleanNota),
     decWarning: '',
     audioTexto,
     logData: null,
@@ -3046,6 +3312,7 @@ function renderPinnedPanel(options = {}) {
     shell.setAttribute('data-has-selection', 'false');
     panel.classList.add('hidden');
     backdrop.classList.add('hidden');
+    syncPinnedNotaUI(false);
     updateVoiceButtonsUI();
     return;
   }
@@ -3072,7 +3339,15 @@ function renderPinnedPanel(options = {}) {
   document.getElementById('pinned-unidad').textContent = item.u;
   document.getElementById('pinned-dec-badge').textContent = item.dec === 1 ? 'Decimales' : 'Enteros';
   document.getElementById('pinned-desc').textContent = item.d;
-  document.getElementById('pinned-meta').textContent = [item.m, item.f].filter(Boolean).join(' · ');
+
+  const metaEl = document.getElementById('pinned-meta');
+  if (item.m && item.f) {
+    metaEl.innerHTML = `${escapeHtml(item.m)} · <span class="detail-fam-tag">(${escapeHtml(item.f)})</span>`;
+  } else if (item.f) {
+    metaEl.innerHTML = `<span class="detail-fam-tag">(${escapeHtml(item.f)})</span>`;
+  } else {
+    metaEl.textContent = item.m || '';
+  }
 
   const stockBadge = document.getElementById('pinned-stock-badge');
   if (state.session && state.session.ver_stock === true) {
@@ -3111,6 +3386,7 @@ function renderPinnedPanel(options = {}) {
   document.getElementById('btn-keypad-dot').disabled = item.dec === 0;
 
   renderZonasChips();
+  syncPinnedNotaUI(false);
   updatePinnedLiveTotalsUI();
   renderPinnedHistory();
   syncKeypadAndInputMode({ focusOnSelect });
@@ -3119,6 +3395,10 @@ function renderPinnedPanel(options = {}) {
 
 function handleKeypadPress(key) {
   if (!state.pinned) return;
+  const notaEl = document.getElementById('pinned-nota-input');
+  if (notaEl && document.activeElement === notaEl) {
+    notaEl.blur();
+  }
   vibrate(12);
   const item = state.pinned.item;
   let expr = state.pinned.expr || '';
@@ -3165,7 +3445,7 @@ function handleKeypadPress(key) {
  * 10. GUARDADO OPTIMISTA (CERO ESPERAS + client_tx_id + COLA localStorage)
  * ============================================================================ */
 
-function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, formula = '', audioTexto = '' }) {
+function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, formula = '', audioTexto = '', nota = '' }) {
   if (!state.session) return false;
 
   const qty = roundNum(Number(cantidad), 4);
@@ -3192,6 +3472,7 @@ function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, f
 
   const txId = generateUUID();
   const zona = state.zonaActiva || CONFIG.DEFAULT_ZONAS[0];
+  const notaClean = String(nota || '').trim().slice(0, 180);
   const record = {
     uuid: txId,
     client_tx_id: txId,
@@ -3206,6 +3487,7 @@ function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, f
     cantidad: qty,
     condicion,
     ronda,
+    nota: notaClean,
     usuario: state.session.usuario || '',
     fecha_hora: nowPeruString(),
     device_id: state.deviceId,
@@ -3243,16 +3525,16 @@ function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, f
 
 function savePinnedProduct(forceZeroReconteo = false) {
   if (!state.pinned) return false;
-  const { item, ronda, condicion, expr, audioTexto } = state.pinned;
+  const { item, ronda, condicion, expr, audioTexto, nota } = state.pinned;
 
   if (forceZeroReconteo && ronda >= 2) {
-    return saveCountOptimistic({ item, cantidad: 0, condicion, ronda, formula: 'CONFIRMAR_0', audioTexto });
+    return saveCountOptimistic({ item, cantidad: 0, condicion, ronda, formula: 'CONFIRMAR_0', audioTexto, nota });
   }
 
   const trimmed = String(expr || '').trim();
   if (!trimmed) {
     if (ronda >= 2) {
-      return saveCountOptimistic({ item, cantidad: 0, condicion, ronda, formula: 'CONFIRMAR_0', audioTexto });
+      return saveCountOptimistic({ item, cantidad: 0, condicion, ronda, formula: 'CONFIRMAR_0', audioTexto, nota });
     }
     playBeep('error');
     showToast('Ingresa una cantidad antes de guardar.');
@@ -3272,7 +3554,8 @@ function savePinnedProduct(forceZeroReconteo = false) {
     condicion,
     ronda,
     formula: ev.formula,
-    audioTexto
+    audioTexto,
+    nota
   });
 }
 
@@ -3362,7 +3645,10 @@ function clearSearchState() {
   state.pendingKbReset = true;
   state.voicePending = null;
   const input = document.getElementById('search-input');
-  if (input) input.value = '';
+  if (input) {
+    input.value = '';
+    if (input.parentElement) input.parentElement.classList.remove('has-value');
+  }
   const clearBtn = document.getElementById('btn-clear-search');
   if (clearBtn) clearBtn.classList.add('hidden');
   showLiveVoiceBar('');
@@ -3658,6 +3944,7 @@ function applyVoiceCommand(cmd) {
 
     const input = document.getElementById('search-input');
     input.value = displayInputVal;
+    if (input.parentElement) input.parentElement.classList.toggle('has-value', Boolean(displayInputVal.trim()));
     document.getElementById('btn-clear-search').classList.remove('hidden');
 
     const codStatusTxt = (rawCod && !codItem && rawBusq) ? ` (cód. ${rawCod} no existe → buscando nombre)` : '';
@@ -3914,6 +4201,7 @@ function preloadEntryIntoPinnedForm(item, entryData) {
     : null;
   const condVal = String(entryData.condicion || 'BUENO').trim().toUpperCase();
   const zonaVal = String(entryData.zona || entryData.ubicacion || '').trim();
+  const notaVal = String(entryData.nota || '').trim();
   const rondaVal = Math.max(1, Number(entryData.ronda) || 1);
 
   if (zonaVal) setOrAddZona(zonaVal);
@@ -3929,6 +4217,8 @@ function preloadEntryIntoPinnedForm(item, entryData) {
     state.pinned.ronda = rondaVal;
     state.pinned.condicion = condVal || 'BUENO';
     state.pinned.expr = expr;
+    state.pinned.nota = notaVal;
+    state.pinned.notaOpen = Boolean(notaVal);
     state.pinned.audioTexto = entryData.audio_texto || '';
     renderPinnedPanel({ syncInputVal: true, focusOnSelect: true });
     renderTable({ preserveScroll: true });
@@ -3940,6 +4230,7 @@ function preloadEntryIntoPinnedForm(item, entryData) {
     initialQty: qtyVal,
     initialFormula: formulaRaw,
     initialCondicion: condVal || 'BUENO',
+    initialNota: notaVal,
     audioTexto: entryData.audio_texto || ''
   });
 }
@@ -4010,6 +4301,7 @@ function startEditCountEntry(entry) {
     formula: String(entry.formula || entry.calculo || '').trim(),
     condicion: String(entry.condicion || 'BUENO').trim().toUpperCase(),
     zona: String(entry.zona || entry.ubicacion || '').trim(),
+    nota: String(entry.nota || '').trim(),
     fecha_hora: entry.fecha_hora || '',
     usuario: String(entry.usuario || '').trim(),
     ronda: Math.max(1, Number(entry.ronda) || 1)
@@ -4162,6 +4454,608 @@ async function confirmCorregirSheetEntry() {
 }
 
 /* ============================================================================
+ * 12.B. INFORME DEL DÍA / BLOQUE (v8: EXCEL .XLSX, CSV UTF-8 BOM Y PDF A4)
+ * ============================================================================ */
+
+function getInformeParams() {
+  const { hoyYmd } = getPeruTodayAndYesterdayYmd();
+  const isBloque = state.informe.periodo === 'BLOQUE_COMPLETO';
+  const fecha = isBloque ? 'BLOQUE_COMPLETO' : (state.informe.fecha || hoyYmd);
+  const alcance = state.informe.alcance === 'MI_TURNO' ? 'MI_TURNO' : 'TIENDA';
+  const idBloque = state.session && state.session.bloque_activo ? state.session.bloque_activo.id_bloque : '';
+  const isSup = state.session && state.session.rol === 'SUPERVISOR';
+  const almacen = isSup
+    ? (state.informe.almacen || state.session.almacen || 'SUPERVISOR')
+    : (state.session ? state.session.almacen : '');
+  const key = `${idBloque}|${almacen}|${fecha}|${alcance}`;
+  return { id_bloque: idBloque, fecha, alcance, almacen, key };
+}
+
+function syncInformeControlsUI() {
+  const isBloque = state.informe.periodo === 'BLOQUE_COMPLETO';
+  document.querySelectorAll('#informe-periodo-chips [data-periodo]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.getAttribute('data-periodo') === state.informe.periodo);
+  });
+  document.querySelectorAll('#informe-alcance-chips [data-alcance]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.getAttribute('data-alcance') === state.informe.alcance);
+  });
+
+  const fechaRow = document.getElementById('informe-fecha-row');
+  if (fechaRow) fechaRow.classList.toggle('hidden', isBloque);
+
+  const fechaInput = document.getElementById('informe-fecha-input');
+  if (fechaInput && state.informe.fecha && fechaInput.value !== state.informe.fecha) {
+    fechaInput.value = state.informe.fecha;
+  }
+
+  const isSup = Boolean(state.session && state.session.rol === 'SUPERVISOR');
+  const supRow = document.getElementById('informe-sup-store-row');
+  const supSelect = document.getElementById('informe-almacen-select');
+  if (supRow) supRow.classList.toggle('hidden', !isSup);
+  if (isSup && supSelect) {
+    supSelect.value = state.informe.almacen || state.session.almacen || 'SUPERVISOR';
+  }
+
+  const subEl = document.getElementById('informe-sub-bloque');
+  if (subEl && state.session) {
+    const blqTxt = state.session.bloque_activo ? state.session.bloque_activo.id_bloque : 'Sin bloque';
+    subEl.textContent = `Bloque: ${blqTxt} · ${state.session.usuario || 'Operador'}`;
+  }
+
+  const queueWarn = document.getElementById('informe-queue-warn');
+  if (queueWarn) {
+    const pendCount = state.txQueue.length;
+    if (pendCount > 0) {
+      queueWarn.textContent = `⏳ Tienes ${pendCount} toma(s) en cola local pendientes de confirmar en Google Sheets.`;
+      queueWarn.classList.remove('hidden');
+    } else {
+      queueWarn.classList.add('hidden');
+    }
+  }
+}
+
+function showInformeError(msg, highlightCsvFallback = false) {
+  const errEl = document.getElementById('informe-error');
+  const csvBtn = document.getElementById('btn-export-csv');
+  if (!errEl) return;
+  if (!msg) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+    if (csvBtn) csvBtn.classList.remove('is-fallback-highlight');
+    return;
+  }
+  errEl.textContent = msg;
+  errEl.classList.remove('hidden');
+  if (csvBtn) csvBtn.classList.toggle('is-fallback-highlight', Boolean(highlightCsvFallback));
+}
+
+function renderInformePreviewKpis(report) {
+  const loadingEl = document.getElementById('informe-loading');
+  const contentEl = document.getElementById('informe-kpi-content');
+  if (!loadingEl || !contentEl) return;
+
+  loadingEl.classList.add('hidden');
+  contentEl.classList.remove('hidden');
+
+  const k = (report && report.kpis) ? report.kpis : {};
+  document.getElementById('kpi-inicio').textContent = k.hora_inicio || '—';
+  document.getElementById('kpi-fin').textContent = k.hora_fin || '—';
+  document.getElementById('kpi-duracion').textContent = k.duracion_texto || '0 min';
+  document.getElementById('kpi-productos').textContent = String(k.productos_contados || 0);
+  document.getElementById('kpi-tomas').textContent = `${k.total_tomas || 0} (${formatQty(k.unidades_totales || 0)} u.)`;
+  document.getElementById('kpi-anulados').textContent = String(k.anulados_periodo || 0);
+
+  const partEl = document.getElementById('kpi-participantes');
+  const parts = Array.isArray(k.participantes) ? k.participantes : [];
+  if (parts.length === 0) {
+    partEl.innerHTML = '<strong>Participantes:</strong> Sin tomas activas en el filtro seleccionado.';
+  } else {
+    const itemsHtml = parts
+      .map((p) => `${escapeHtml(p.etiqueta)} <strong>(${p.tomas}t · ${escapeHtml(p.primera_hora)}–${escapeHtml(p.ultima_hora)})</strong>`)
+      .join(' · ');
+    partEl.innerHTML = `<strong>Participantes (${parts.length}):</strong> ${itemsHtml}`;
+  }
+}
+
+async function openInformeModal() {
+  if (!state.session) return;
+  const { hoyYmd } = getPeruTodayAndYesterdayYmd();
+  if (!state.informe.fecha) {
+    state.informe.fecha = hoyYmd;
+  }
+  if (state.session.rol === 'SUPERVISOR' && !state.informe.almacen) {
+    state.informe.almacen = state.session.almacen || 'SUPERVISOR';
+  }
+
+  showInformeError('', false);
+  syncInformeControlsUI();
+  openModal('modal-informe');
+
+  if (navigator.onLine && state.txQueue.length > 0) {
+    await processTxQueue(false);
+    syncInformeControlsUI();
+  }
+  await loadInformePreview();
+}
+
+async function loadInformePreview() {
+  if (!state.session) return null;
+  const loadingEl = document.getElementById('informe-loading');
+  const contentEl = document.getElementById('informe-kpi-content');
+  showInformeError('', false);
+
+  if (!navigator.onLine) {
+    if (loadingEl) {
+      loadingEl.textContent = 'Sin conexión a internet para consultar el informe consolidado del servidor.';
+      loadingEl.classList.remove('hidden');
+    }
+    if (contentEl) contentEl.classList.add('hidden');
+    return null;
+  }
+
+  const params = getInformeParams();
+  state.informe.loading = true;
+  if (loadingEl) {
+    loadingEl.textContent = 'Consultando KPIs del período...';
+    loadingEl.classList.remove('hidden');
+  }
+  if (contentEl) contentEl.classList.add('hidden');
+
+  try {
+    const res = await callGasApi('reporte_dia', {
+      id_bloque: params.id_bloque,
+      fecha: params.fecha,
+      alcance: params.alcance,
+      almacen: params.almacen,
+      formato: 'json'
+    });
+    state.informe.data = res;
+    state.informe.dataKey = params.key;
+    renderInformePreviewKpis(res);
+    return res;
+  } catch (err) {
+    const msg = (err && err.message) ? err.message : String(err);
+    if (loadingEl) {
+      loadingEl.textContent = 'No se pudo cargar la vista previa.';
+      loadingEl.classList.remove('hidden');
+    }
+    showInformeError(msg, false);
+    return null;
+  } finally {
+    state.informe.loading = false;
+  }
+}
+
+function setInformeExportButtonsBusy(busy, activeBtnId = '', busyLabel = '') {
+  state.informe.exporting = busy;
+  const ids = ['btn-export-xlsx', 'btn-export-pdf', 'btn-export-csv'];
+  const defaults = {
+    'btn-export-xlsx': '📥 Exportar Excel (.xlsx)',
+    'btn-export-pdf': '🖨 Exportar PDF / Imprimir',
+    'btn-export-csv': '📄 Descargar CSV (Excel)'
+  };
+  ids.forEach((id) => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.disabled = busy;
+    if (busy && id === activeBtnId && busyLabel) {
+      btn.textContent = busyLabel;
+    } else {
+      btn.textContent = defaults[id];
+    }
+  });
+}
+
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 15000);
+}
+
+function escapeCsvCellClient(val) {
+  if (val === undefined || val === null) return '';
+  const s = String(val);
+  if (/[",\r\n]/.test(s)) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+
+function buildClientCsvFromReportData(report) {
+  const k = report.kpis || {};
+  const canSeeStock = report.ver_stock === true;
+  const resumen = Array.isArray(report.resumen_productos) ? report.resumen_productos : [];
+  const detalle = Array.isArray(report.detalle_tomas) ? report.detalle_tomas : [];
+  const lines = [];
+  const push = (arr) => lines.push(arr.map(escapeCsvCellClient).join(','));
+
+  push(['INFORME DE INVENTARIO FÍSICO', k.almacen_nombre || k.almacen || '']);
+  push(['Bloque', k.id_bloque || '', 'Fecha / Período', k.fecha_reporte || '', 'Alcance', k.alcance_nombre || k.alcance || '']);
+  push(['Generado por', k.generado_por || '', 'Generado en', k.generado_en || '']);
+  push(['Inicio', k.hora_inicio || '', 'Última toma', k.hora_fin || '', 'Duración', k.duracion_texto || '', 'Productos', k.productos_contados || 0, 'Tomas', k.total_tomas || 0, 'Unidades', k.unidades_totales || 0, 'Anulados', k.anulados_periodo || 0]);
+  push(['Participantes', (k.participantes || []).map((p) => `${p.etiqueta} (${p.tomas}t)`).join(' | ') || 'Sin registros']);
+  lines.push('');
+
+  push(['=== 1. RESUMEN POR PRODUCTO ===']);
+  push(canSeeStock
+    ? ['Codigo', 'Descripcion', 'Marca', 'Familia', 'Unidad', 'Total_Fisico', 'Stock_Sistema', 'Diferencia', 'Tomas', 'Condiciones', 'Zonas', 'Primera_Hora', 'Ultima_Hora', 'Usuarios', 'Notas']
+    : ['Codigo', 'Descripcion', 'Marca', 'Familia', 'Unidad', 'Total_Fisico', 'Tomas', 'Condiciones', 'Zonas', 'Primera_Hora', 'Ultima_Hora', 'Usuarios', 'Notas']);
+
+  resumen.forEach((p) => {
+    if (canSeeStock) {
+      push([p.codigo, p.descripcion, p.marca, p.familia, p.unidad, p.total_fisico, p.sist, p.diferencia, p.tomas, p.condiciones, p.zonas, p.primera_hora, p.ultima_hora, p.usuarios, p.notas]);
+    } else {
+      push([p.codigo, p.descripcion, p.marca, p.familia, p.unidad, p.total_fisico, p.tomas, p.condiciones, p.zonas, p.primera_hora, p.ultima_hora, p.usuarios, p.notas]);
+    }
+  });
+
+  lines.push('');
+  push(['=== 2. DETALLE CRONOLÓGICO DE TOMAS ===']);
+  push(['Fecha_Hora', 'Almacen', 'Codigo', 'Descripcion', 'Familia', 'Unidad', 'Cantidad', 'Formula', 'Condicion', 'Zona', 'Usuario', 'Alias_Equipo', 'ID_Equipo', 'Tipo', 'Estado', 'Nota']);
+  detalle.forEach((d) => {
+    push([d.fecha_hora, d.almacen, d.codigo, d.descripcion, d.familia, d.unidad, d.cantidad, d.formula, d.condicion, d.zona, d.usuario, d.device_alias, d.device_id, d.tipo, d.estado, d.nota]);
+  });
+
+  return lines.join('\r\n');
+}
+
+async function exportInformeXlsx() {
+  if (!state.session || state.informe.exporting) return;
+  if (!navigator.onLine) {
+    showInformeError('Sin conexión a internet para generar el archivo Excel .xlsx.', false);
+    return;
+  }
+
+  showInformeError('', false);
+  setInformeExportButtonsBusy(true, 'btn-export-xlsx', '⏳ Generando Excel (.xlsx)...');
+
+  try {
+    const params = getInformeParams();
+    const res = await callGasApi('reporte_dia', {
+      id_bloque: params.id_bloque,
+      fecha: params.fecha,
+      alcance: params.alcance,
+      almacen: params.almacen,
+      formato: 'xlsx'
+    });
+
+    if (!res || !res.base64) {
+      throw new Error('El servidor no devolvió el contenido binario del archivo .xlsx.');
+    }
+
+    const binary = atob(res.base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], {
+      type: res.mime || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    });
+    const filename = res.filename || ('Informe_Inventario_' + params.fecha + '.xlsx');
+    triggerBlobDownload(blob, filename);
+    playBeep('success');
+    showToast('✓ Excel descargado: ' + filename);
+  } catch (err) {
+    const msg = (err && err.message) ? err.message : String(err);
+    playBeep('error');
+    showInformeError(msg + ' — Puedes usar el botón de respaldo "Descargar CSV (Excel)" debajo.', true);
+  } finally {
+    setInformeExportButtonsBusy(false);
+  }
+}
+
+async function exportInformeCsv() {
+  if (!state.session || state.informe.exporting) return;
+  showInformeError('', false);
+  const params = getInformeParams();
+
+  // Si ya tenemos el JSON cargado para el filtro actual, generamos CSV UTF-8 con BOM al instante sin esperar red
+  if (state.informe.data && state.informe.dataKey === params.key) {
+    const csvText = '\uFEFF' + buildClientCsvFromReportData(state.informe.data);
+    const baseName = state.informe.data.filename_base || ('Informe_Inventario_' + params.fecha);
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    triggerBlobDownload(blob, baseName + '.csv');
+    playBeep('success');
+    showToast('✓ CSV para Excel descargado.');
+    return;
+  }
+
+  if (!navigator.onLine) {
+    showInformeError('Sin conexión para descargar el reporte CSV.', false);
+    return;
+  }
+
+  setInformeExportButtonsBusy(true, 'btn-export-csv', '⏳ Preparando CSV...');
+  try {
+    const res = await callGasApi('reporte_dia', {
+      id_bloque: params.id_bloque,
+      fecha: params.fecha,
+      alcance: params.alcance,
+      almacen: params.almacen,
+      formato: 'csv'
+    });
+    const csvWithBom = '\uFEFF' + String(res.csv_content || '');
+    const filename = res.filename || ('Informe_Inventario_' + params.fecha + '.csv');
+    const blob = new Blob([csvWithBom], { type: 'text/csv;charset=utf-8;' });
+    triggerBlobDownload(blob, filename);
+    playBeep('success');
+    showToast('✓ CSV descargado: ' + filename);
+  } catch (err) {
+    playBeep('error');
+    showInformeError((err && err.message) ? err.message : String(err), false);
+  } finally {
+    setInformeExportButtonsBusy(false);
+  }
+}
+
+function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
+  const k = report.kpis || {};
+  const canSeeStock = report.ver_stock === true;
+  const resumen = Array.isArray(report.resumen_productos) ? report.resumen_productos : [];
+  const detalle = Array.isArray(report.detalle_tomas) ? report.detalle_tomas : [];
+  const parts = Array.isArray(k.participantes) ? k.participantes : [];
+
+  const css = `
+    .rpt-doc { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; color: #0F172A; font-size: 10.5px; line-height: 1.35; }
+    .rpt-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0F172A; padding-bottom: 8px; margin-bottom: 10px; gap: 12px; }
+    .rpt-title { margin: 0; font-size: 15px; font-weight: 800; letter-spacing: -0.01em; }
+    .rpt-sub { margin: 2px 0 0; font-size: 11px; color: #334155; font-weight: 600; }
+    .rpt-meta-right { text-align: right; font-size: 10px; color: #475569; font-variant-numeric: tabular-nums; }
+    .rpt-kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 8px; }
+    .rpt-kpi { border: 1px solid #CBD5E1; border-radius: 6px; padding: 5px 7px; background: #F8FAFC; }
+    .rpt-kpi-lbl { display: block; font-size: 8.5px; font-weight: 700; text-transform: uppercase; color: #64748B; }
+    .rpt-kpi-val { font-size: 12px; font-weight: 800; color: #0F172A; font-variant-numeric: tabular-nums; }
+    .rpt-parts { border: 1px solid #E2E8F0; border-radius: 6px; padding: 5px 8px; margin-bottom: 12px; font-size: 10px; color: #334155; background: #FFFFFF; }
+    .rpt-sec-title { margin: 12px 0 5px; font-size: 11.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.03em; color: #0F172A; }
+    .rpt-tbl { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 9.5px; font-variant-numeric: tabular-nums; }
+    .rpt-tbl th { background: #1E293B; color: #FFFFFF; font-weight: 700; text-align: left; padding: 4.5px 6px; border: 1px solid #1E293B; }
+    .rpt-tbl td { padding: 4px 6px; border: 1px solid #CBD5E1; vertical-align: top; }
+    .rpt-tbl tr:nth-child(even) td { background: #F8FAFC; }
+    .rpt-num { text-align: right; font-weight: 700; white-space: nowrap; }
+    .rpt-fam { color: #0369A1; font-weight: 700; }
+    .rpt-anul td { background: #FEF2F2 !important; color: #991B1B; text-decoration: line-through; }
+    .rpt-anul td.no-strike { text-decoration: none; font-weight: 800; }
+    .rpt-note { color: #475569; font-style: italic; }
+    .rpt-signs { margin-top: 28px; display: grid; grid-template-columns: 1fr 1fr; gap: 36px; page-break-inside: avoid; }
+    .rpt-sign-box { padding-top: 28px; text-align: center; }
+    .rpt-sign-line { border-top: 1px solid #334155; padding-top: 5px; font-size: 10.5px; font-weight: 700; color: #0F172A; }
+    .rpt-sign-sub { font-size: 9.5px; color: #64748B; margin-top: 2px; }
+    .rpt-toolbar { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 0 14px; }
+    .rpt-btn { padding: 7px 14px; border-radius: 7px; border: 1px solid #CBD5E1; background: #0F172A; color: #FFFFFF; font-weight: 700; font-size: 12px; cursor: pointer; }
+    .rpt-btn--sec { background: #F1F5F9; color: #0F172A; }
+    @media print {
+      @page { size: A4 portrait; margin: 11mm; }
+      .rpt-toolbar { display: none !important; }
+      .rpt-tbl tr { page-break-inside: avoid; }
+    }
+  `;
+
+  const partHtml = parts.length > 0
+    ? parts.map((p) => `${escapeHtml(p.etiqueta)} (${p.tomas} tomas · ${escapeHtml(p.primera_hora)}–${escapeHtml(p.ultima_hora)})`).join(' &nbsp;|&nbsp; ')
+    : 'Sin tomas activas en el período.';
+
+  let rowsResHtml = '';
+  if (resumen.length === 0) {
+    const colSpanRes = canSeeStock ? 11 : 9;
+    rowsResHtml = `<tr><td colspan="${colSpanRes}" style="text-align:center;color:#64748B;padding:10px;">Sin productos inventariados en el filtro seleccionado.</td></tr>`;
+  } else {
+    resumen.forEach((p) => {
+      const marcaFam = [
+        p.marca ? escapeHtml(p.marca) : '',
+        p.familia ? `<span class="rpt-fam">(${escapeHtml(p.familia)})</span>` : ''
+      ].filter(Boolean).join(' · ');
+      const difVal = Number(p.diferencia) || 0;
+      const difTxt = (difVal > 0 ? '+' : '') + formatQty(difVal);
+
+      rowsResHtml += `
+        <tr>
+          <td><strong>${escapeHtml(p.codigo)}</strong></td>
+          <td>${escapeHtml(p.descripcion)}</td>
+          <td>${marcaFam}</td>
+          <td>${escapeHtml(p.unidad)}</td>
+          <td class="rpt-num">${escapeHtml(formatQty(p.total_fisico))}</td>
+          ${canSeeStock ? `<td class="rpt-num">${escapeHtml(formatQty(p.sist))}</td><td class="rpt-num">${escapeHtml(difTxt)}</td>` : ''}
+          <td class="rpt-num">${p.tomas}</td>
+          <td>${escapeHtml(p.condiciones)}</td>
+          <td>${escapeHtml(p.zonas)}</td>
+          <td>${escapeHtml(p.ultima_hora)}</td>
+          <td class="rpt-note">${escapeHtml(p.notas || '')}</td>
+        </tr>`;
+    });
+  }
+
+  let rowsDetHtml = '';
+  if (detalle.length === 0) {
+    rowsDetHtml = '<tr><td colspan="9" style="text-align:center;color:#64748B;padding:10px;">Sin registros en el período seleccionado.</td></tr>';
+  } else {
+    detalle.forEach((d) => {
+      const isAnulado = d.estado === 'ANULADO';
+      const userEq = d.device_alias ? `${d.usuario} [${d.device_alias}]` : (d.device_id ? `${d.usuario} [${d.device_id}]` : d.usuario);
+      const cantTxt = formatQty(d.cantidad) + (d.formula ? ` (${d.formula})` : '');
+      rowsDetHtml += `
+        <tr class="${isAnulado ? 'rpt-anul' : ''}">
+          <td>${escapeHtml(d.fecha_hora)}</td>
+          <td><strong>${escapeHtml(d.codigo)}</strong></td>
+          <td>${escapeHtml(d.descripcion)} ${d.familia ? `<span class="rpt-fam">(${escapeHtml(d.familia)})</span>` : ''}</td>
+          <td class="rpt-num">${escapeHtml(cantTxt)} ${escapeHtml(d.unidad || '')}</td>
+          <td>${escapeHtml(d.condicion)}</td>
+          <td>${escapeHtml(d.zona)}</td>
+          <td>${escapeHtml(userEq)}</td>
+          <td class="no-strike">${escapeHtml(d.estado)}</td>
+          <td class="rpt-note">${escapeHtml(d.nota || '')}</td>
+        </tr>`;
+    });
+  }
+
+  const bodyInner = `
+    <div class="rpt-doc">
+      ${includeFullDocWrapper ? `
+      <div class="rpt-toolbar">
+        <button type="button" class="rpt-btn" onclick="window.print()">🖨 Imprimir / Guardar PDF</button>
+        <button type="button" class="rpt-btn rpt-btn--sec" onclick="window.close()">Cerrar</button>
+      </div>` : ''}
+      <header class="rpt-head">
+        <div>
+          <h1 class="rpt-title">ACTA / INFORME DE TOMA FÍSICA DE INVENTARIO</h1>
+          <p class="rpt-sub">${escapeHtml(k.almacen_nombre || k.almacen || '')} &nbsp;·&nbsp; Bloque: ${escapeHtml(k.id_bloque || '')} &nbsp;·&nbsp; Alcance: ${escapeHtml(k.alcance_nombre || '')}</p>
+        </div>
+        <div class="rpt-meta-right">
+          <div><strong>Período:</strong> ${escapeHtml(k.fecha_reporte || '')}</div>
+          <div><strong>Emitido por:</strong> ${escapeHtml(k.generado_por || '')}</div>
+          <div><strong>Fecha emisión:</strong> ${escapeHtml(k.generado_en || '')}</div>
+        </div>
+      </header>
+
+      <section class="rpt-kpis">
+        <div class="rpt-kpi"><span class="rpt-kpi-lbl">Inicio</span><span class="rpt-kpi-val">${escapeHtml(k.hora_inicio || '—')}</span></div>
+        <div class="rpt-kpi"><span class="rpt-kpi-lbl">Última toma</span><span class="rpt-kpi-val">${escapeHtml(k.hora_fin || '—')}</span></div>
+        <div class="rpt-kpi"><span class="rpt-kpi-lbl">Duración</span><span class="rpt-kpi-val">${escapeHtml(k.duracion_texto || '0 min')}</span></div>
+        <div class="rpt-kpi"><span class="rpt-kpi-lbl">Productos</span><span class="rpt-kpi-val">${k.productos_contados || 0}</span></div>
+        <div class="rpt-kpi"><span class="rpt-kpi-lbl">Tomas / Unid.</span><span class="rpt-kpi-val">${k.total_tomas || 0} / ${escapeHtml(formatQty(k.unidades_totales || 0))}</span></div>
+        <div class="rpt-kpi"><span class="rpt-kpi-lbl">Anulados</span><span class="rpt-kpi-val">${k.anulados_periodo || 0}</span></div>
+      </section>
+
+      <div class="rpt-parts">
+        <strong>Participantes y Equipos (${parts.length}):</strong> ${partHtml}
+      </div>
+
+      <h2 class="rpt-sec-title">1. Resumen Consolidado por Producto (${resumen.length})</h2>
+      <table class="rpt-tbl">
+        <thead>
+          <tr>
+            <th style="width:58px;">Código</th>
+            <th>Descripción</th>
+            <th style="width:115px;">Marca · (Familia)</th>
+            <th style="width:36px;">Und</th>
+            <th style="width:56px;text-align:right;">Físico</th>
+            ${canSeeStock ? '<th style="width:52px;text-align:right;">Sist.</th><th style="width:52px;text-align:right;">Dif.</th>' : ''}
+            <th style="width:38px;text-align:right;">Tom.</th>
+            <th style="width:74px;">Condición</th>
+            <th style="width:76px;">Zonas</th>
+            <th style="width:52px;">Última</th>
+            <th style="width:95px;">Notas</th>
+          </tr>
+        </thead>
+        <tbody>${rowsResHtml}</tbody>
+      </table>
+
+      <h2 class="rpt-sec-title">2. Detalle Cronológico de Tomas (${detalle.length})</h2>
+      <table class="rpt-tbl">
+        <thead>
+          <tr>
+            <th style="width:98px;">Fecha y Hora</th>
+            <th style="width:56px;">Código</th>
+            <th>Descripción · (Familia)</th>
+            <th style="width:82px;text-align:right;">Cantidad</th>
+            <th style="width:62px;">Cond.</th>
+            <th style="width:72px;">Zona</th>
+            <th style="width:105px;">Usuario [Equipo]</th>
+            <th style="width:56px;">Estado</th>
+            <th style="width:95px;">Nota</th>
+          </tr>
+        </thead>
+        <tbody>${rowsDetHtml}</tbody>
+      </table>
+
+      <footer class="rpt-signs">
+        <div class="rpt-sign-box">
+          <div class="rpt-sign-line">Responsable de Toma Física</div>
+          <div class="rpt-sign-sub">Nombre y Firma · ${escapeHtml(k.generado_por || 'Operador')}</div>
+        </div>
+        <div class="rpt-sign-box">
+          <div class="rpt-sign-line">Conformidad Supervisor / Auditoría</div>
+          <div class="rpt-sign-sub">Nombre, DNI y Firma</div>
+        </div>
+      </footer>
+    </div>`;
+
+  if (!includeFullDocWrapper) {
+    return `<style>${css}</style>${bodyInner}`;
+  }
+
+  const docTitle = escapeHtml((report.filename_base || 'Informe_Inventario') + ' — PDF');
+  return `<!DOCTYPE html>
+<html lang="es-PE">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${docTitle}</title>
+  <style>${css}</style>
+</head>
+<body style="margin:0;padding:14px 18px;background:#FFFFFF;">
+  ${bodyInner}
+</body>
+</html>`;
+}
+
+async function exportInformePdfPrint() {
+  if (!state.session || state.informe.exporting) return;
+  showInformeError('', false);
+
+  const params = getInformeParams();
+  let reportData = (state.informe.data && state.informe.dataKey === params.key)
+    ? state.informe.data
+    : null;
+
+  // Si aún no está cargado el JSON para estos filtros, abrir la ventana sincrónicamente antes del await evita bloqueo de popups
+  let printWin = null;
+  try {
+    printWin = window.open('', '_blank');
+  } catch (_) {
+    printWin = null;
+  }
+
+  if (!reportData) {
+    if (printWin && printWin.document) {
+      printWin.document.write('<p style="font-family:sans-serif;padding:20px;">Preparando informe A4...</p>');
+    }
+    setInformeExportButtonsBusy(true, 'btn-export-pdf', '⏳ Preparando PDF...');
+    reportData = await loadInformePreview();
+    setInformeExportButtonsBusy(false);
+    if (!reportData) {
+      if (printWin) {
+        try { printWin.close(); } catch (_) {}
+      }
+      return;
+    }
+  }
+
+  if (printWin && printWin.document) {
+    printWin.document.open();
+    printWin.document.write(buildPrintableReportHtml(reportData, true));
+    printWin.document.close();
+    setTimeout(() => {
+      try {
+        printWin.focus();
+        printWin.print();
+      } catch (_) {}
+    }, 220);
+    return;
+  }
+
+  // Fallback para PWA instalada en celular donde window.open puede estar bloqueado
+  const printRoot = document.getElementById('print-report-root');
+  if (!printRoot) return;
+  printRoot.innerHTML = buildPrintableReportHtml(reportData, false);
+  document.body.classList.add('is-printing-report');
+  const cleanupPrint = () => {
+    document.body.classList.remove('is-printing-report');
+    printRoot.innerHTML = '';
+    window.removeEventListener('afterprint', cleanupPrint);
+  };
+  window.addEventListener('afterprint', cleanupPrint);
+  setTimeout(() => {
+    window.print();
+    setTimeout(cleanupPrint, 2500);
+  }, 100);
+}
+
+/* ============================================================================
  * 13. HELPERS DE LOGIN UI Y EVENT LISTENERS
  * ============================================================================ */
 
@@ -4285,8 +5179,34 @@ function bindEvents() {
     desktopMql.addListener(onMediaChange);
   }
 
-  // --- Teclado global en PC: Esc + navegación tipo Excel con ArrowDown/ArrowUp + Enter desde tabla ---
+  // --- Teclado global en PC: F1/F2/F8/F9 + Esc + navegación tipo Excel con ArrowDown/ArrowUp + Enter ---
   document.addEventListener('keydown', (e) => {
+    // En escritorio (PC >= 900px), interceptar SIEMPRE F1 para bloquear la ayuda nativa del navegador
+    if (state.isDesktop && e.key === 'F1') {
+      e.preventDefault();
+      if (state.session && !getOpenModalElement()) {
+        if (state.activeTab !== 'conteo') switchTab('conteo');
+        focusSearchInputOnDesktop(true);
+      }
+      return;
+    }
+
+    // Atajos de pestañas en escritorio (PC >= 900px): F2 (Todos + foco buscar), F8 (Pendientes), F9 (Ya contados)
+    if (state.isDesktop && state.session && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      if (e.key === 'F2' || e.key === 'F8' || e.key === 'F9') {
+        e.preventDefault();
+        if (getOpenModalElement()) return;
+        if (e.key === 'F2') {
+          setActiveCatalogFilter('todos', { focusSearch: true, selectSearch: true });
+        } else if (e.key === 'F8') {
+          setActiveCatalogFilter('pendientes', { focusSearch: false });
+        } else if (e.key === 'F9') {
+          setActiveCatalogFilter('contados', { focusSearch: false });
+        }
+        return;
+      }
+    }
+
     if (e.key === 'Escape') {
       const openModalEl = getOpenModalElement();
       if (openModalEl) {
@@ -4362,9 +5282,59 @@ function bindEvents() {
     input.focus();
   });
 
-  // --- Header & Perfil ---
+  // --- Header, Perfil & Informe del Día ---
   document.getElementById('btn-logout').addEventListener('click', logout);
   document.getElementById('btn-open-perfil').addEventListener('click', openPerfilModal);
+  document.getElementById('btn-open-informe').addEventListener('click', openInformeModal);
+
+  document.getElementById('informe-periodo-chips').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-periodo]');
+    if (!btn) return;
+    const nextPeriodo = btn.getAttribute('data-periodo');
+    if (nextPeriodo === state.informe.periodo) return;
+    state.informe.periodo = nextPeriodo;
+    syncInformeControlsUI();
+    loadInformePreview();
+  });
+
+  document.getElementById('informe-fecha-input').addEventListener('change', (e) => {
+    const val = String(e.target.value || '').trim();
+    if (!val) return;
+    state.informe.fecha = val;
+    if (state.informe.periodo !== 'FECHA') {
+      state.informe.periodo = 'FECHA';
+      syncInformeControlsUI();
+    }
+    loadInformePreview();
+  });
+
+  document.getElementById('btn-informe-hoy').addEventListener('click', () => {
+    const { hoyYmd } = getPeruTodayAndYesterdayYmd();
+    state.informe.fecha = hoyYmd;
+    state.informe.periodo = 'FECHA';
+    syncInformeControlsUI();
+    loadInformePreview();
+  });
+
+  document.getElementById('informe-alcance-chips').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-alcance]');
+    if (!btn) return;
+    const nextAlcance = btn.getAttribute('data-alcance');
+    if (nextAlcance === state.informe.alcance) return;
+    state.informe.alcance = nextAlcance;
+    syncInformeControlsUI();
+    loadInformePreview();
+  });
+
+  document.getElementById('informe-almacen-select').addEventListener('change', (e) => {
+    if (!state.session || state.session.rol !== 'SUPERVISOR') return;
+    state.informe.almacen = e.target.value;
+    loadInformePreview();
+  });
+
+  document.getElementById('btn-export-xlsx').addEventListener('click', exportInformeXlsx);
+  document.getElementById('btn-export-pdf').addEventListener('click', exportInformePdfPrint);
+  document.getElementById('btn-export-csv').addEventListener('click', exportInformeCsv);
 
   document.getElementById('btn-save-perfil-alias').addEventListener('click', () => {
     const val = document.getElementById('input-perfil-alias').value.trim();
@@ -4441,14 +5411,10 @@ function bindEvents() {
     if (!btn) return;
     const nextFilter = btn.getAttribute('data-filter');
     if (nextFilter === state.activeFilter) return;
-    state.activeFilter = nextFilter;
-    state.resultLimit = getBatchStepForCurrentView();
-    state.pendingKbReset = true;
-    if (state.activeTab === 'conteo') renderTable();
-    else renderFilterChips();
-    if (state.isDesktop && nextFilter === 'todos') {
-      focusSearchInputOnDesktop(false);
-    }
+    setActiveCatalogFilter(nextFilter, {
+      focusSearch: nextFilter === 'todos',
+      selectSearch: false
+    });
   });
 
   document.getElementById('btn-tab-conteo').addEventListener('click', () => switchTab('conteo'));
@@ -4477,7 +5443,11 @@ function bindEvents() {
     state.lastSearchInputAt = Date.now();
     state.ignoreTypedQtyPrefix = false;
     const val = searchInput.value;
-    clearSearchBtn.classList.toggle('hidden', !val.trim());
+    const hasVal = Boolean(val.trim());
+    clearSearchBtn.classList.toggle('hidden', !hasVal);
+    if (searchInput.parentElement) {
+      searchInput.parentElement.classList.toggle('has-value', hasVal);
+    }
 
     if (state.searchDebounceTimer) clearTimeout(state.searchDebounceTimer);
     state.searchDebounceTimer = setTimeout(() => {
@@ -4780,6 +5750,44 @@ function bindEvents() {
     if (!val) return;
     setOrAddZona(val);
     closeModal('modal-zona');
+  });
+
+  // --- Botón discreto Nota / Observación opcional (colapsable 1 línea + punto indicador) ---
+  const btnPanelNota = document.getElementById('btn-panel-nota');
+  const pinnedNotaInput = document.getElementById('pinned-nota-input');
+
+  btnPanelNota.addEventListener('click', () => {
+    if (!state.pinned) return;
+    state.pinned.notaOpen = !state.pinned.notaOpen;
+    syncPinnedNotaUI(state.pinned.notaOpen);
+    if (!state.pinned.notaOpen) {
+      if (state.isDesktop) focusPinnedQtyInputOnDesktop();
+      else pinnedNotaInput.blur();
+    }
+  });
+
+  pinnedNotaInput.addEventListener('input', () => {
+    if (!state.pinned) return;
+    state.pinned.nota = pinnedNotaInput.value;
+    syncPinnedNotaUI(false);
+  });
+
+  pinnedNotaInput.addEventListener('keydown', (e) => {
+    if (!state.pinned) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      state.pinned.notaOpen = false;
+      syncPinnedNotaUI(false);
+      if (state.isDesktop) focusPinnedQtyInputOnDesktop();
+      else pinnedNotaInput.blur();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      state.pinned.notaOpen = false;
+      syncPinnedNotaUI(false);
+      if (state.isDesktop) focusPinnedQtyInputOnDesktop();
+      else pinnedNotaInput.blur();
+    }
   });
 
   // --- Toggle Teclado Numérico 123 / ⌨ (preserva state.pinned.expr) ---
