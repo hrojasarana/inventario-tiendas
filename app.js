@@ -55,7 +55,7 @@ const state = {
   catalogoMap: new Map(),
   familias: [],
   colaReconteo: [],
-  // Mapa unificado por código: { t: total, n: tomas, u: usuario, z: zona }
+  // Mapa confirmado por servidor (Sheet): { COD: { t: total, n: tomas, u: usuario, z: zona } }
   acumuladoMap: {},
 
   zonas: [...CONFIG.DEFAULT_ZONAS],
@@ -76,6 +76,7 @@ const state = {
   txQueue: [],
   txUploading: 0,
   txFailed: false,
+  lastTxError: '',
   offlineFotos: [],
   offlineSinCodigo: [],
   isSyncingTx: false,
@@ -737,19 +738,23 @@ async function callGasApi(action, extraPayload = {}, overridePin = null, overrid
 
   const resp = await fetch(url, {
     method: 'POST',
+    redirect: 'follow',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify(body)
   });
 
+  const text = await resp.text();
   if (!resp.ok) {
-    throw new Error('Error HTTP ' + resp.status + ' del servidor.');
+    throw new Error('Error HTTP ' + resp.status + ': ' + text.slice(0, 140));
   }
 
-  const text = await resp.text();
   let data;
   try {
     data = JSON.parse(text);
   } catch (_) {
+    if (text.trim().startsWith('<')) {
+      throw new Error('El Web App devolvió HTML en lugar de JSON. Verifica que el despliegue de Apps Script esté actualizado y con acceso "Cualquier usuario".');
+    }
     throw new Error('Respuesta no válida del servidor Apps Script.');
   }
 
@@ -893,11 +898,46 @@ function evaluateCatalogItem(item, normQuery, rawCleanCode, tokens, familiaActiv
   return { item, score, allMatched, relaxedEligible, isExact };
 }
 
+function getPendingByCode() {
+  const byCode = {};
+  const seenTx = new Set();
+  for (let i = 0; i < state.txQueue.length; i++) {
+    const tx = state.txQueue[i];
+    if (!tx || !tx.codigo) continue;
+    const txKey = String(tx.client_tx_id || tx.uuid || '').trim();
+    if (txKey) {
+      if (seenTx.has(txKey)) continue;
+      seenTx.add(txKey);
+    }
+    const cod = tx.codigo;
+    const qty = Number(tx.cantidad) || 0;
+    if (!byCode[cod]) {
+      byCode[cod] = { t: qty, n: 1, hasError: Boolean(tx.lastError), lastError: tx.lastError || '', hasReconteo: tx.ronda >= 2, items: [tx] };
+    } else {
+      if (tx.ronda >= 2) {
+        byCode[cod].t = qty;
+        byCode[cod].n = 1;
+        byCode[cod].hasReconteo = true;
+      } else {
+        byCode[cod].t = roundNum(byCode[cod].t + qty, 4);
+        byCode[cod].n += 1;
+      }
+      if (tx.lastError) {
+        byCode[cod].hasError = true;
+        byCode[cod].lastError = tx.lastError;
+      }
+      byCode[cod].items.push(tx);
+    }
+  }
+  return byCode;
+}
+
 function passesQuickFilter(item, filterMode) {
   if (filterMode === 'todos') return true;
-  const hasCount = Boolean(state.acumuladoMap[item.c] && state.acumuladoMap[item.c].n > 0);
-  if (filterMode === 'contados') return hasCount;
-  if (filterMode === 'pendientes') return !hasCount;
+  const serverEntry = state.acumuladoMap[item.c];
+  const hasConfirmed = Boolean(serverEntry && Number(serverEntry.n) > 0);
+  if (filterMode === 'contados') return hasConfirmed;
+  if (filterMode === 'pendientes') return !hasConfirmed;
   return true;
 }
 
@@ -1000,7 +1040,8 @@ function computeFilterCounts() {
     if (!includeAll && it.st !== 1) continue;
     if (fam !== 'TODAS' && it.f !== fam) continue;
     todos++;
-    if (state.acumuladoMap[it.c] && state.acumuladoMap[it.c].n > 0) {
+    const serverEntry = state.acumuladoMap[it.c];
+    if (serverEntry && Number(serverEntry.n) > 0) {
       contados++;
     }
   }
@@ -1011,18 +1052,42 @@ function computeFilterCounts() {
  * 6. COLA OPTIMISTA EN localStorage (registrar_conteo) + RESUMEN EN VIVO
  * ============================================================================ */
 
+function deduplicateTxQueue(list) {
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < list.length; i++) {
+    const tx = list[i];
+    if (!tx || !tx.codigo) continue;
+    const txId = String(tx.client_tx_id || tx.uuid || '').trim();
+    if (txId) {
+      if (seen.has(txId)) continue;
+      seen.add(txId);
+      tx.client_tx_id = txId;
+      tx.uuid = String(tx.uuid || txId).trim();
+    }
+    out.push(tx);
+  }
+  return out;
+}
+
 function loadTxQueue() {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.TX_QUEUE);
     const parsed = raw ? JSON.parse(raw) : [];
-    state.txQueue = Array.isArray(parsed) ? parsed : [];
+    state.txQueue = Array.isArray(parsed) ? deduplicateTxQueue(parsed) : [];
+    const withErr = state.txQueue.find((t) => t.lastError);
+    state.txFailed = Boolean(withErr);
+    state.lastTxError = withErr ? withErr.lastError : '';
   } catch (_) {
     state.txQueue = [];
+    state.txFailed = false;
+    state.lastTxError = '';
   }
 }
 
 function saveTxQueue() {
   try {
+    state.txQueue = deduplicateTxQueue(state.txQueue);
     localStorage.setItem(STORAGE_KEYS.TX_QUEUE, JSON.stringify(state.txQueue));
   } catch (_) {}
   updateSyncStatusUI();
@@ -1069,46 +1134,29 @@ async function persistAuxOfflineQueues() {
   updateSyncStatusUI();
 }
 
-function normalizeAcumuladoFromAuth(acumuladoTienda) {
+function normalizeServerMap(rawMap) {
   const map = {};
-  if (!acumuladoTienda || typeof acumuladoTienda !== 'object') return map;
-  Object.keys(acumuladoTienda).forEach((cod) => {
-    const entry = acumuladoTienda[cod];
-    if (!entry) return;
-    if (typeof entry.t === 'number') {
-      map[cod] = { t: entry.t, n: entry.n || 1, u: entry.u || '', z: entry.z || '' };
-    } else if (typeof entry.total === 'number') {
-      map[cod] = {
-        t: entry.total,
-        n: Array.isArray(entry.ubicaciones) && entry.ubicaciones.length > 0 ? entry.ubicaciones.length : 1,
-        u: '',
-        z: Array.isArray(entry.ubicaciones) ? entry.ubicaciones.join(', ') : ''
-      };
+  if (!rawMap || typeof rawMap !== 'object') return map;
+  Object.keys(rawMap).forEach((cod) => {
+    const entry = rawMap[cod];
+    if (!entry || typeof entry !== 'object') return;
+    const tVal = entry.t !== undefined ? Number(entry.t) : (entry.total !== undefined ? Number(entry.total) : NaN);
+    if (isNaN(tVal)) return;
+    let nVal = entry.n !== undefined ? Number(entry.n) : (entry.tomas !== undefined ? Number(entry.tomas) : NaN);
+    if (isNaN(nVal) || nVal <= 0) {
+      nVal = Array.isArray(entry.ubicaciones) && entry.ubicaciones.length > 0 ? entry.ubicaciones.length : 1;
     }
+    const zonaVal = entry.z !== undefined
+      ? String(entry.z || '')
+      : (Array.isArray(entry.ubicaciones) ? entry.ubicaciones.join(', ') : '');
+    map[cod] = {
+      t: roundNum(tVal, 4),
+      n: Math.max(1, Math.round(nVal)),
+      u: String(entry.u || '').trim(),
+      z: zonaVal
+    };
   });
   return map;
-}
-
-function overlayPendingTxIntoMap(baseMap) {
-  const merged = {};
-  Object.keys(baseMap).forEach((k) => {
-    merged[k] = { ...baseMap[k] };
-  });
-
-  state.txQueue.forEach((tx) => {
-    const cod = tx.codigo;
-    if (tx.ronda >= 2) {
-      merged[cod] = { t: tx.cantidad, n: 1, u: state.session ? state.session.usuario : '', z: tx.zona || '' };
-    } else if (!merged[cod]) {
-      merged[cod] = { t: tx.cantidad, n: 1, u: state.session ? state.session.usuario : '', z: tx.zona || '' };
-    } else {
-      merged[cod].t = roundNum(merged[cod].t + tx.cantidad, 4);
-      merged[cod].n = (merged[cod].n || 0) + 1;
-      if (tx.zona) merged[cod].z = tx.zona;
-    }
-  });
-
-  return merged;
 }
 
 function updateSyncStatusUI() {
@@ -1121,69 +1169,136 @@ function updateSyncStatusUI() {
   if (state.isSyncingTx && state.txQueue.length > 0) {
     elText.textContent = `⏳ ${state.txQueue.length} subiendo...`;
     elBtn.className = 'h-7 px-2 rounded bg-blue-500 text-white text-[10px] font-black flex items-center gap-1';
+    elBtn.title = 'Enviando registros al servidor...';
     return;
   }
 
   if (pendingTotal > 0) {
-    elText.textContent = state.isOnline
-      ? `🟠 ${pendingTotal} pend. (reintentar)`
-      : `🟠 ${pendingTotal} offline`;
-    elBtn.className = 'h-7 px-2 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-1';
+    if (!state.isOnline) {
+      elText.textContent = `🟠 ${pendingTotal} offline`;
+      elBtn.className = 'h-7 px-2 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-1';
+      elBtn.title = 'Sin señal. Se enviarán al reconectar.';
+    } else if (state.txFailed || state.lastTxError) {
+      elText.textContent = `⚠ ${pendingTotal} pend. (reintentar)`;
+      elBtn.className = 'h-7 px-2 rounded bg-red-600 text-white text-[10px] font-black flex items-center gap-1';
+      elBtn.title = state.lastTxError || 'Toca para ver el error y reintentar';
+    } else {
+      elText.textContent = `🟠 ${pendingTotal} pend. (reintentar)`;
+      elBtn.className = 'h-7 px-2 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-1';
+      elBtn.title = 'Toca para reintentar el envío';
+    }
     return;
   }
 
   if (!state.isOnline) {
     elText.textContent = '🟠 Sin señal';
     elBtn.className = 'h-7 px-2 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-1';
+    elBtn.title = 'Sin conexión a internet';
     return;
   }
 
   elText.textContent = '🟢 Al día';
   elBtn.className = 'h-7 px-2 rounded bg-white/15 active:bg-white/30 text-white text-[10px] font-extrabold flex items-center gap-1';
+  elBtn.title = 'Todo sincronizado con Google Sheets';
 }
 
 async function processTxQueue(manualRetry = false) {
-  if (!state.session || !navigator.onLine || state.isSyncingTx) {
+  if (!state.session || state.isSyncingTx) {
+    updateSyncStatusUI();
+    return;
+  }
+  if (!navigator.onLine) {
+    if (manualRetry) showToast('Sin señal para sincronizar ahora.');
     updateSyncStatusUI();
     return;
   }
 
+  state.txQueue = deduplicateTxQueue(state.txQueue);
   const totalPending = state.txQueue.length + state.offlineFotos.length + state.offlineSinCodigo.length;
   if (totalPending === 0) {
+    state.txFailed = false;
+    state.lastTxError = '';
     updateSyncStatusUI();
     return;
   }
 
   state.isSyncingTx = true;
-  state.txFailed = false;
   updateSyncStatusUI();
+
+  let hadError = false;
+  let errorMsg = '';
 
   try {
     // 1. Enviar conteos pendientes a registrar_conteo (idempotente por client_tx_id)
-    while (state.txQueue.length > 0 && navigator.onLine) {
-      const tx = state.txQueue[0];
+    //    Usamos copia de IDs y filtramos por client_tx_id (nunca shift() para evitar race conditions)
+    const snapshotIds = state.txQueue.map((t) => String(t.client_tx_id || t.uuid));
+    for (let s = 0; s < snapshotIds.length && navigator.onLine; s++) {
+      const targetId = snapshotIds[s];
+      const tx = state.txQueue.find((q) => String(q.client_tx_id || q.uuid) === targetId);
+      if (!tx) continue;
+
       try {
-        const res = await callGasApi('registrar_conteo', tx);
-        state.txQueue.shift();
+        const payloadTx = {
+          uuid: tx.uuid,
+          client_tx_id: tx.client_tx_id || tx.uuid,
+          id_bloque: tx.id_bloque || (state.session.bloque_activo ? state.session.bloque_activo.id_bloque : ''),
+          almacen: tx.almacen || state.session.almacen,
+          codigo: tx.codigo,
+          ubicacion: tx.ubicacion || tx.zona || '',
+          zona: tx.zona || tx.ubicacion || '',
+          audio_texto: tx.audio_texto || '',
+          formula: tx.formula || tx.calculo || '',
+          calculo: tx.calculo || tx.formula || '',
+          cantidad: tx.cantidad,
+          condicion: tx.condicion || 'BUENO',
+          ronda: tx.ronda || 1,
+          fecha_hora: tx.fecha_hora || nowPeruString(),
+          device_id: tx.device_id || state.deviceId,
+          device_alias: tx.device_alias || state.deviceAlias || state.deviceId,
+          device_info: tx.device_info || state.deviceInfo || ''
+        };
+
+        const res = await callGasApi('registrar_conteo', payloadTx);
+
+        // Remover exactamente esta transacción por client_tx_id
+        state.txQueue = state.txQueue.filter((q) => String(q.client_tx_id || q.uuid) !== targetId);
         saveTxQueue();
 
-        // Si no quedan más tx pendientes para ese mismo código, reconciliar con el total exacto del servidor
-        const hasMoreForCode = state.txQueue.some((other) => other.codigo === tx.codigo);
-        if (!hasMoreForCode && typeof res.total === 'number') {
+        // Actualizar el mapa confirmado del servidor solo si el servidor devolvió el total real
+        const stillPendingForCode = state.txQueue.some((other) => other.codigo === tx.codigo);
+        if (typeof res.total === 'number') {
+          const prevServer = state.acumuladoMap[tx.codigo];
+          const tomasReal = (typeof res.tomas === 'number' && res.tomas > 0)
+            ? res.tomas
+            : (prevServer ? prevServer.n : 1);
           state.acumuladoMap[tx.codigo] = {
-            t: res.total,
-            n: res.tomas || 1,
+            t: roundNum(res.total, 4),
+            n: tomasReal,
             u: state.session.usuario,
-            z: tx.zona || ''
+            z: payloadTx.zona || ''
           };
-          renderFilterChips();
-          renderTable();
+        } else if (!stillPendingForCode) {
+          // Si un backend antiguo no devolvió total/tomas, refrescar resumen_bloque
+          await fetchResumenBloque(true);
         }
+
+        renderFilterChips();
+        renderTable();
       } catch (err) {
+        hadError = true;
+        errorMsg = err && err.message ? err.message : String(err);
+        tx.lastError = errorMsg;
         state.txFailed = true;
-        if (manualRetry) showToast('Error al subir: ' + err.message);
+        state.lastTxError = errorMsg;
+        saveTxQueue();
+        renderTable();
         break;
       }
+    }
+
+    if (!hadError) {
+      state.txFailed = false;
+      state.lastTxError = '';
     }
 
     // 2. Enviar fotos pendientes
@@ -1197,7 +1312,9 @@ async function processTxQueue(manualRetry = false) {
             item.ft = 1;
             item.uf = res.url_foto;
           }
-        } catch (_) {
+        } catch (err) {
+          hadError = true;
+          if (!errorMsg) errorMsg = 'Foto: ' + (err && err.message ? err.message : String(err));
           remFotos.push(fItem);
         }
       }
@@ -1211,7 +1328,9 @@ async function processTxQueue(manualRetry = false) {
       for (const sc of state.offlineSinCodigo) {
         try {
           await callGasApi('registrar_sin_codigo', sc);
-        } catch (_) {
+        } catch (err) {
+          hadError = true;
+          if (!errorMsg) errorMsg = 'Sin código: ' + (err && err.message ? err.message : String(err));
           remSC.push(sc);
         }
       }
@@ -1220,7 +1339,10 @@ async function processTxQueue(manualRetry = false) {
     }
 
     await persistCatalogCache();
-    if (manualRetry && !state.txFailed) {
+    if (hadError && errorMsg) {
+      // Nunca fallar en silencio: mostrar error real al usuario
+      showToast('⚠ Error al subir: ' + errorMsg);
+    } else if (manualRetry) {
       showToast('✓ Cola sincronizada.');
     }
   } finally {
@@ -1230,8 +1352,8 @@ async function processTxQueue(manualRetry = false) {
 }
 
 /**
- * Sincronización liviana de avance del bloque (action: "resumen_bloque")
- * Sin volver a descargar los 1,700 ítems del catálogo.
+ * Sincronización liviana de avance del bloque (action: "resumen_bloque").
+ * Reemplaza completamente state.acumuladoMap con la verdad del Sheet (sin residuos viejos).
  */
 async function fetchResumenBloque(silent = true) {
   if (!state.session || !navigator.onLine) return;
@@ -1241,13 +1363,15 @@ async function fetchResumenBloque(silent = true) {
   try {
     const res = await callGasApi('resumen_bloque', { id_bloque: idBloque });
     if (res && res.resumen && typeof res.resumen === 'object') {
-      state.acumuladoMap = overlayPendingTxIntoMap(res.resumen);
+      state.acumuladoMap = normalizeServerMap(res.resumen);
       await persistCatalogCache();
       renderFilterChips();
       renderTable();
       if (!silent) {
-        const nCont = Object.keys(state.acumuladoMap).length;
-        showToast(`✓ Avance actualizado (${nCont} productos contados).`);
+        const entries = Object.values(state.acumuladoMap);
+        const totalTomas = entries.reduce((acc, e) => acc + (Number(e.n) || 0), 0);
+        const pendTxt = state.txQueue.length > 0 ? ` · ${state.txQueue.length} pend.` : '';
+        showToast(`✓ Sheet: ${entries.length} ítems (${totalTomas} tomas)${pendTxt}`);
       }
     }
   } catch (err) {
@@ -1257,10 +1381,10 @@ async function fetchResumenBloque(silent = true) {
 
 function startResumenPolling() {
   if (state.resumenTimer) clearInterval(state.resumenTimer);
-  state.resumenTimer = setInterval(() => {
+  state.resumenTimer = setInterval(async () => {
     if (state.session && document.visibilityState === 'visible' && navigator.onLine) {
-      fetchResumenBloque(true);
-      if (state.txQueue.length > 0) processTxQueue(false);
+      if (state.txQueue.length > 0) await processTxQueue(false);
+      await fetchResumenBloque(true);
     }
   }, CONFIG.RESUMEN_INTERVAL_MS);
 }
@@ -1362,15 +1486,33 @@ function renderLogModalContent(res) {
   const sub = document.getElementById('modal-log-subtitle');
   const body = document.getElementById('modal-log-body');
 
+  const pendingForCode = state.modalLogCodigo ? (getPendingByCode()[state.modalLogCodigo] || null) : null;
+  let pendingHtml = '';
+  if (pendingForCode && pendingForCode.items.length > 0) {
+    pendingHtml = pendingForCode.items.map((tx) => `
+      <div class="px-2 py-1 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-2">
+        <div class="min-w-0 flex-1 truncate">
+          <span class="font-black text-amber-800">⏳ Pendiente</span>
+          <span class="text-slate-400"> · </span>
+          <span class="font-semibold text-slate-700">${escapeHtml(tx.zona || 'Sin zona')}</span>
+          ${tx.lastError ? `<div class="text-[9.5px] font-bold text-red-700 truncate">⚠ ${escapeHtml(tx.lastError)}</div>` : ''}
+        </div>
+        <div class="shrink-0 font-black text-amber-800 tabular-nums">${escapeHtml(formatQty(tx.cantidad))}</div>
+      </div>`).join('');
+  }
+
   if (!res || res.tomas <= 0) {
-    sub.textContent = 'Aún sin tomas registradas en este bloque';
-    body.innerHTML = '<div class="p-3 text-center text-slate-500 font-semibold">Sin registros activos para este código.</div>';
+    sub.textContent = pendingForCode
+      ? `Sin confirmar en Sheet · ⏳ ${formatQty(pendingForCode.t)} pendiente`
+      : 'Aún sin tomas registradas en este bloque';
+    body.innerHTML = pendingHtml || '<div class="p-3 text-center text-slate-500 font-semibold">Sin registros activos para este código.</div>';
     return;
   }
 
   const labelTomas = res.tomas === 1 ? '1 toma' : `${res.tomas} tomas`;
-  sub.textContent = `Ya contado: ${formatQty(res.total)} (${labelTomas})`;
-  body.innerHTML = (res.items || []).map(formatLogItemRowHtml).join('');
+  const pendSuffix = pendingForCode ? ` · ⏳ +${formatQty(pendingForCode.t)} pend.` : '';
+  sub.textContent = `Sheet: ${formatQty(res.total)} (${labelTomas})${pendSuffix}`;
+  body.innerHTML = pendingHtml + (res.items || []).map(formatLogItemRowHtml).join('');
 }
 
 /* ============================================================================
@@ -1428,15 +1570,14 @@ async function authenticateWithPin(pin, almacenOpcional = null) {
 
     state.familias = Array.isArray(data.familias) ? data.familias : [];
     state.colaReconteo = Array.isArray(data.cola_reconteo) ? data.cola_reconteo : [];
-    const baseAcum = normalizeAcumuladoFromAuth(data.acumulado_tienda || {});
-    state.acumuladoMap = overlayPendingTxIntoMap(baseAcum);
+    state.acumuladoMap = normalizeServerMap(data.acumulado_tienda || {});
     indexCatalog(Array.isArray(data.catalogo) ? data.catalogo : []);
 
     await persistCatalogCache();
     enterMainApp();
-    // Refresco liviano de avance + vaciar cola optimista pendiente
+    // Vaciar cola pendiente primero (si existe) y refrescar avance liviano exacto
+    await processTxQueue(false);
     fetchResumenBloque(true);
-    processTxQueue(false);
   } catch (err) {
     const cachedSessionRaw = localStorage.getItem(STORAGE_KEYS.SESSION);
     const cachedCatalog = await idbGet('catalogo_cache');
@@ -1447,7 +1588,7 @@ async function authenticateWithPin(pin, almacenOpcional = null) {
         state.session = cachedSession;
         state.familias = cachedCatalog.familias || [];
         state.colaReconteo = cachedCatalog.cola_reconteo || [];
-        state.acumuladoMap = overlayPendingTxIntoMap(cachedCatalog.acumulado_map || {});
+        state.acumuladoMap = normalizeServerMap(cachedCatalog.acumulado_map || {});
         indexCatalog(cachedCatalog.catalogo || []);
         enterMainApp();
         return;
@@ -1593,6 +1734,7 @@ function renderTable() {
   const container = document.getElementById('view-conteo');
   if (!container || !state.session) return;
 
+  const pendingByCode = getPendingByCode();
   const isSupervisor = state.session.rol === 'SUPERVISOR';
   const verStock = state.session.ver_stock === true;
   const res = queryCatalogView();
@@ -1631,14 +1773,15 @@ function renderTable() {
             <tr class="bg-slate-100 border-b border-slate-300 text-[10px] font-extrabold uppercase tracking-wider text-slate-600">
               <th class="text-left px-2 py-1">Producto</th>
               ${verStock ? `<th class="text-right px-1.5 py-1 ${isSupervisor ? 'w-[58px]' : 'w-[46px]'}">Sist.</th>` : ''}
-              <th class="text-right px-1.5 py-1 ${hasVoiceQty ? 'w-[106px]' : 'w-[76px]'}">Cont.</th>
+              <th class="text-right px-1.5 py-1 ${hasVoiceQty ? 'w-[106px]' : 'w-[84px]'}">Cont.</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-200">`;
 
     res.results.forEach((item, idx) => {
       const acum = state.acumuladoMap[item.c];
-      const hasCount = Boolean(acum && acum.n > 0);
+      const hasConfirmed = Boolean(acum && Number(acum.n) > 0);
+      const pend = pendingByCode[item.c] || null;
       const isExactRow = idx === 0 && res.topExact;
       const isPinnedRow = state.pinned && state.pinned.item.c === item.c;
 
@@ -1646,12 +1789,28 @@ function renderTable() {
         ? 'bg-green-50 border-l-4 border-l-green-700'
         : (isExactRow
           ? 'bg-blue-50/90 border-l-4 border-l-blue-700'
-          : (item.st === 0 ? 'bg-slate-50/70' : 'bg-white'));
+          : (pend ? 'bg-amber-50/60' : (item.st === 0 ? 'bg-slate-50/70' : 'bg-white')));
 
       const microParts = [item.c, item.m, item.u].filter(Boolean).join(' · ');
       const sistText = verStock ? formatStockSistema(item, isSupervisor) : '';
-      const contText = hasCount ? formatQty(acum.t) : '-';
-      const tomasSub = hasCount && acum.n > 1 ? `<div class="text-[9px] font-bold text-blue-700 leading-none">${acum.n}t</div>` : '';
+
+      let contHtml = '';
+      if (hasConfirmed && !pend) {
+        const tomasSub = acum.n > 1 ? `<div class="text-[9px] font-bold text-blue-700 leading-none">${acum.n}t</div>` : '';
+        contHtml = `<div class="text-[12px] font-black text-green-800 tabular-nums leading-tight">${escapeHtml(formatQty(acum.t))}</div>${tomasSub}`;
+      } else if (hasConfirmed && pend) {
+        const pendIcon = pend.hasError ? '⚠' : '⏳';
+        const pendColor = pend.hasError ? 'text-red-700' : 'text-amber-700';
+        const tomasLabel = acum.n > 1 ? `${acum.n}t ` : '';
+        contHtml = `<div class="text-[11.5px] font-black text-green-800 tabular-nums leading-tight">${escapeHtml(formatQty(acum.t))}</div><div class="text-[9px] font-black ${pendColor} tabular-nums leading-none">${tomasLabel}${pendIcon}+${escapeHtml(formatQty(pend.t))}</div>`;
+      } else if (!hasConfirmed && pend) {
+        const pendIcon = pend.hasError ? '⚠' : '⏳';
+        const pendColor = pend.hasError ? 'text-red-700' : 'text-amber-700';
+        const pendTomas = pend.n > 1 ? `<div class="text-[9px] font-bold ${pendColor} leading-none">${pend.n}p</div>` : '';
+        contHtml = `<div class="text-[11.5px] font-black ${pendColor} tabular-nums leading-tight whitespace-nowrap">${pendIcon}${escapeHtml(formatQty(pend.t))}</div>${pendTomas}`;
+      } else {
+        contHtml = `<div class="text-[12px] font-black text-slate-400 tabular-nums leading-tight">-</div>`;
+      }
 
       const photoBtnHtml = item.ft === 1
         ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver foto" class="h-7 w-7 rounded border border-green-600 bg-green-50 active:bg-green-100 text-green-800 text-[10.5px] font-black inline-flex items-center justify-center shrink-0">✓</button>`
@@ -1665,9 +1824,11 @@ function renderTable() {
         ? `<button type="button" data-action="suggest-price" data-code="${escapeHtml(item.c)}" class="px-1 rounded bg-slate-900 text-amber-300 text-[9px] font-black shrink-0">S/</button>`
         : '';
 
-      const countedMicroBadge = hasCount
+      const statusMicroBadge = hasConfirmed
         ? '<span class="shrink-0 bg-green-600 text-white px-1 rounded text-[9px] font-black">✓</span>'
-        : '';
+        : (pend
+          ? `<span class="shrink-0 ${pend.hasError ? 'bg-red-600' : 'bg-amber-500'} text-white px-1 rounded text-[9px] font-black">${pend.hasError ? '⚠' : '⏳'}</span>`
+          : '');
 
       html += `
             <tr data-action="select-row" data-code="${escapeHtml(item.c)}" class="${rowBg} active:bg-slate-100 cursor-pointer">
@@ -1676,7 +1837,7 @@ function renderTable() {
                   ${isExactRow ? '<span class="text-blue-700 font-black mr-0.5">★</span>' : ''}${escapeHtml(item.d)}
                 </div>
                 <div class="text-[10px] leading-[1.2] font-semibold text-slate-500 truncate mt-0.5 flex items-center gap-1">
-                  ${countedMicroBadge}
+                  ${statusMicroBadge}
                   <span class="truncate">${escapeHtml(microParts)}</span>
                   ${item.a === 0 ? '<span class="shrink-0 bg-red-600 text-white px-1 rounded text-[9px] font-black">INACT</span>' : ''}
                   ${item.st === 0 ? '<span class="shrink-0 bg-slate-200 text-slate-700 px-1 rounded text-[9px] font-extrabold">M</span>' : ''}
@@ -1692,10 +1853,9 @@ function renderTable() {
                     data-action="open-log"
                     data-code="${escapeHtml(item.c)}"
                     title="Ver tomas del producto"
-                    class="min-w-[26px] text-right px-0.5 py-0.5 rounded active:bg-blue-100"
+                    class="min-w-[28px] text-right px-0.5 py-0.5 rounded active:bg-blue-100"
                   >
-                    <div class="text-[12px] font-black ${hasCount ? 'text-green-800' : 'text-slate-400'} tabular-nums leading-tight">${escapeHtml(contText)}</div>
-                    ${tomasSub}
+                    ${contHtml}
                   </button>
                   ${photoBtnHtml}
                 </div>
@@ -2115,28 +2275,19 @@ function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, f
     device_info: state.deviceInfo || ''
   };
 
-  // 1. Actualización optimista inmediata en pantalla
-  const prevEntry = state.acumuladoMap[item.c] ? { ...state.acumuladoMap[item.c] } : null;
+  // 1. Guardar en cola persistente localStorage (sin contaminar state.acumuladoMap confirmado)
+  //    La tabla mostrará ⏳ en ámbar hasta que el servidor confirme el guardado real.
+  state.txQueue.push(record);
+  saveTxQueue();
 
+  // Si es reconteo ronda >= 2, quitar de la lista visual local de reconteos pendientes
   if (ronda >= 2) {
-    state.acumuladoMap[item.c] = { t: qty, n: 1, u: state.session.usuario, z: zona };
     state.colaReconteo = state.colaReconteo.filter((r) => r.codigo !== item.c);
     renderReconteoTabBadge();
     if (state.activeTab === 'reconteo') renderReconteoList();
-  } else if (!state.acumuladoMap[item.c]) {
-    state.acumuladoMap[item.c] = { t: qty, n: 1, u: state.session.usuario, z: zona };
-  } else {
-    state.acumuladoMap[item.c].t = roundNum(state.acumuladoMap[item.c].t + qty, 4);
-    state.acumuladoMap[item.c].n = (state.acumuladoMap[item.c].n || 0) + 1;
-    state.acumuladoMap[item.c].z = zona;
   }
 
-  // 2. Guardar en cola persistente localStorage
-  state.txQueue.push(record);
-  saveTxQueue();
-  persistCatalogCache();
-
-  // 3. Limpiar buscador, cerrar Paso 2 y dejar app lista al instante
+  // 2. Limpiar buscador, cerrar Paso 2 y dejar app lista al instante
   clearSearchState();
   state.pinned = null;
   state.keypadOpen = false;
@@ -2146,13 +2297,12 @@ function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, f
 
   playBeep('success');
   vibrate([30, 25, 30]);
-  showToast(`✓ ${formatQty(qty)} ${item.u} (${item.c}) · ${zona}`, {
+  showToast(`⏳ Enviando ${formatQty(qty)} ${item.u} (${item.c}) · ${zona}`, {
     uuid: txId,
-    codigo: item.c,
-    prevEntry
+    codigo: item.c
   });
 
-  // 4. Enviar cola en segundo plano sin bloquear
+  // 3. Enviar cola en segundo plano sin bloquear
   processTxQueue(false);
 }
 
@@ -2185,13 +2335,17 @@ async function undoLastSavedCount() {
   hideToast();
   state.lastSavedForUndo = null;
 
-  const idx = state.txQueue.findIndex((x) => x.uuid === undo.uuid);
+  const idx = state.txQueue.findIndex((x) => String(x.client_tx_id || x.uuid) === undo.uuid);
   if (idx !== -1) {
-    state.txQueue.splice(idx, 1);
+    state.txQueue = state.txQueue.filter((x) => String(x.client_tx_id || x.uuid) !== undo.uuid);
+    const withErr = state.txQueue.find((t) => t.lastError);
+    state.txFailed = Boolean(withErr);
+    state.lastTxError = withErr ? withErr.lastError : '';
     saveTxQueue();
   } else {
     try {
       await callGasApi('anular_conteo', { uuid: undo.uuid });
+      await fetchResumenBloque(true);
     } catch (err) {
       playBeep('error');
       showToast('Error al anular en servidor: ' + err.message);
@@ -2199,10 +2353,6 @@ async function undoLastSavedCount() {
     }
   }
 
-  if (undo.prevEntry) state.acumuladoMap[undo.codigo] = undo.prevEntry;
-  else delete state.acumuladoMap[undo.codigo];
-
-  persistCatalogCache();
   renderFilterChips();
   renderTable();
   playBeep('stop');
@@ -2943,22 +3093,26 @@ function bindEvents() {
     showToast('✓ Catálogo actualizado.');
   });
 
-  // Refresco liviano de avance (resumen_bloque)
-  document.getElementById('btn-refresh-avance').addEventListener('click', () => {
+  // Refresco liviano de avance (resumen_bloque): primero vacía cola si existe, luego lee verdad del Sheet
+  document.getElementById('btn-refresh-avance').addEventListener('click', async () => {
     if (!navigator.onLine) {
       showToast('Sin señal para consultar avance.');
       return;
     }
-    fetchResumenBloque(false);
-    if (state.txQueue.length > 0) processTxQueue(false);
+    if (state.txQueue.length > 0) await processTxQueue(false);
+    await fetchResumenBloque(false);
   });
 
   document.getElementById('btn-sync-status').addEventListener('click', () => {
     if (!navigator.onLine) {
-      showToast('Sin conexión. Tus conteos están seguros en local.');
-    } else {
-      processTxQueue(true);
+      const extra = state.lastTxError ? ' | Último error: ' + state.lastTxError : '';
+      showToast('Sin conexión. Conteos guardados en local.' + extra);
+      return;
     }
+    if (state.txQueue.length > 0 && state.lastTxError) {
+      showToast('Reintentando... último error: ' + state.lastTxError);
+    }
+    processTxQueue(true);
   });
 
   document.getElementById('supervisor-store-select').addEventListener('change', async (e) => {
@@ -3273,11 +3427,11 @@ function bindEvents() {
   });
 
   // --- Conectividad Online / Offline y visibilidad ---
-  window.addEventListener('online', () => {
+  window.addEventListener('online', async () => {
     state.isOnline = true;
     updateSyncStatusUI();
-    processTxQueue(false);
-    fetchResumenBloque(true);
+    await processTxQueue(false);
+    await fetchResumenBloque(true);
   });
 
   window.addEventListener('offline', () => {
@@ -3285,10 +3439,10 @@ function bindEvents() {
     updateSyncStatusUI();
   });
 
-  document.addEventListener('visibilitychange', () => {
+  document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState === 'visible' && state.session && navigator.onLine) {
-      fetchResumenBloque(true);
-      if (state.txQueue.length > 0) processTxQueue(false);
+      if (state.txQueue.length > 0) await processTxQueue(false);
+      await fetchResumenBloque(true);
     }
   });
 }
@@ -3349,15 +3503,15 @@ async function initApp() {
       state.session = JSON.parse(savedSessionRaw);
       state.familias = cachedCatalog.familias || [];
       state.colaReconteo = cachedCatalog.cola_reconteo || [];
-      state.acumuladoMap = overlayPendingTxIntoMap(
-        cachedCatalog.acumulado_map || normalizeAcumuladoFromAuth(cachedCatalog.acumulado_tienda || {})
+      state.acumuladoMap = normalizeServerMap(
+        cachedCatalog.acumulado_map || cachedCatalog.acumulado_tienda || {}
       );
       indexCatalog(cachedCatalog.catalogo || []);
       enterMainApp();
 
       if (navigator.onLine) {
-        fetchResumenBloque(true);
-        processTxQueue(false);
+        await processTxQueue(false);
+        await fetchResumenBloque(true);
       }
     } catch (_) {
       localStorage.removeItem(STORAGE_KEYS.SESSION);
