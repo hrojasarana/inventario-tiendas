@@ -112,6 +112,8 @@ const state = {
   offlineFotos: [],
   offlineSinCodigo: [],
   isSyncingTx: false,
+  txQueuePromise: null,
+  isFullSyncing: false,
   isOnline: navigator.onLine,
 
   // Responsive + Producto seleccionado (Panel derecho en PC / Bottom Sheet en celular)
@@ -1827,14 +1829,18 @@ function updateSyncStatusUI() {
 }
 
 async function processTxQueue(manualRetry = false) {
-  if (!state.session || state.isSyncingTx) {
+  if (!state.session) {
     updateSyncStatusUI();
-    return;
+    return { sentCount: 0, remainingCount: 0, hadError: false, errorMsg: '' };
+  }
+  if (state.isSyncingTx && state.txQueuePromise) {
+    return state.txQueuePromise;
   }
   if (!navigator.onLine) {
     if (manualRetry) showToast('Sin señal para sincronizar ahora.');
     updateSyncStatusUI();
-    return;
+    const rem = state.txQueue.length + state.offlineFotos.length + state.offlineSinCodigo.length;
+    return { sentCount: 0, remainingCount: rem, hadError: rem > 0, errorMsg: 'Sin señal' };
   }
 
   state.txQueue = deduplicateTxQueue(state.txQueue);
@@ -1843,7 +1849,7 @@ async function processTxQueue(manualRetry = false) {
     state.txFailed = false;
     state.lastTxError = '';
     updateSyncStatusUI();
-    return;
+    return { sentCount: 0, remainingCount: 0, hadError: false, errorMsg: '' };
   }
 
   state.isSyncingTx = true;
@@ -1851,191 +1857,339 @@ async function processTxQueue(manualRetry = false) {
 
   let hadError = false;
   let errorMsg = '';
+  let sentCount = 0;
   let acumuladoChanged = false;
   let catalogPhotoChanged = false;
 
-  try {
-    // 1. Enviar conteos pendientes a registrar_conteo (idempotente por client_tx_id).
-    //    { ok: true, duplicado_evitado: true } se trata como éxito y elimina ese client_tx_id.
-    const snapshotIds = state.txQueue.map((t) => String(t.client_tx_id || t.uuid));
-    for (let s = 0; s < snapshotIds.length && navigator.onLine; s++) {
-      const targetId = snapshotIds[s];
-      const tx = state.txQueue.find((q) => String(q.client_tx_id || q.uuid) === targetId);
-      if (!tx) continue;
+  const runner = (async () => {
+    try {
+      // 1. Enviar conteos pendientes a registrar_conteo (idempotente por client_tx_id).
+      //    { ok: true, duplicado_evitado: true } se trata como éxito y elimina ese client_tx_id.
+      const snapshotIds = state.txQueue.map((t) => String(t.client_tx_id || t.uuid));
+      for (let s = 0; s < snapshotIds.length && navigator.onLine; s++) {
+        const targetId = snapshotIds[s];
+        const tx = state.txQueue.find((q) => String(q.client_tx_id || q.uuid) === targetId);
+        if (!tx) continue;
 
-      try {
-        const payloadTx = {
-          uuid: tx.uuid,
-          client_tx_id: tx.client_tx_id || tx.uuid,
-          id_bloque: tx.id_bloque || (state.session.bloque_activo ? state.session.bloque_activo.id_bloque : ''),
-          almacen: tx.almacen || state.session.almacen,
-          codigo: tx.codigo,
-          ubicacion: tx.ubicacion || tx.zona || '',
-          zona: tx.zona || tx.ubicacion || '',
-          audio_texto: tx.audio_texto || '',
-          formula: tx.formula || tx.calculo || '',
-          calculo: tx.calculo || tx.formula || '',
-          cantidad: tx.cantidad,
-          condicion: tx.condicion || 'BUENO',
-          ronda: tx.ronda || 1,
-          nota: tx.nota || '',
-          ...(tx.precio !== undefined && Number(tx.precio) > 0
-            ? { precio: roundNum(Number(tx.precio), 2), almacen_precio: tx.almacen_precio || '' }
-            : {}),
-          fecha_hora: tx.fecha_hora || nowPeruString(),
-          device_id: tx.device_id || state.deviceId,
-          device_alias: tx.device_alias || state.deviceAlias || state.deviceId,
-          device_info: tx.device_info || state.deviceInfo || ''
-        };
-
-        const res = await callGasApi('registrar_conteo', payloadTx);
-
-        if (res && res.id_bloque && state.session && !state.session.bloque_activo) {
-          state.session.bloque_activo = { id_bloque: res.id_bloque, estado: 'ABIERTO' };
-          localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(state.session));
-          renderHeader();
-        }
-
-        // Éxito confirmado (incluye { ok: true, duplicado_evitado: true }): remover por client_tx_id
-        if (res && res.ok !== false) {
-          state.txQueue = state.txQueue.filter((q) => String(q.client_tx_id || q.uuid) !== targetId);
-          saveTxQueue();
-          prependConfirmedUltimoLocal({
-            uuid: String(res.uuid || payloadTx.uuid || '').trim(),
-            client_tx_id: String(payloadTx.client_tx_id || payloadTx.uuid || '').trim(),
-            fecha_hora: res.fecha_hora || payloadTx.fecha_hora,
-            codigo: payloadTx.codigo,
-            cantidad: payloadTx.cantidad,
-            formula: payloadTx.formula || '',
-            condicion: payloadTx.condicion || 'BUENO',
-            zona: payloadTx.zona || '',
-            nota: payloadTx.nota || '',
-            usuario: state.session.usuario || '',
-            device_alias: payloadTx.device_alias || '',
-            device_id: payloadTx.device_id || ''
-          });
-          acumuladoChanged = true;
-        }
-
-        const totalSrv = res.total !== undefined ? Number(res.total) : Number(res.acumulado);
-        const stillPendingForCode = state.txQueue.some((other) => other.codigo === tx.codigo);
-        let tomasReal = 1;
-
-        if (Number.isFinite(totalSrv)) {
-          const prevServer = state.acumuladoMap[tx.codigo];
-          const tomasSrv = Number(res.tomas);
-          tomasReal = (Number.isFinite(tomasSrv) && tomasSrv > 0)
-            ? Math.round(tomasSrv)
-            : (prevServer ? prevServer.n : 1);
-          const candidateTs = String(res.fecha_hora || payloadTx.fecha_hora || '').trim();
-          const candidateMs = parsePeruTimestampMs(candidateTs);
-          const prevMs = prevServer ? (prevServer.tsMs || parsePeruTimestampMs(prevServer.ts)) : 0;
-          const bestTs = candidateMs >= prevMs ? (candidateTs || (prevServer ? prevServer.ts : '')) : (prevServer ? prevServer.ts : '');
-          state.acumuladoMap[tx.codigo] = {
-            t: roundNum(totalSrv, 4),
-            n: tomasReal,
-            u: state.session.usuario,
-            z: payloadTx.zona || '',
-            ts: bestTs,
-            tsMs: Math.max(candidateMs, prevMs)
+        try {
+          const payloadTx = {
+            uuid: tx.uuid,
+            client_tx_id: tx.client_tx_id || tx.uuid,
+            id_bloque: tx.id_bloque || (state.session.bloque_activo ? state.session.bloque_activo.id_bloque : ''),
+            almacen: tx.almacen || state.session.almacen,
+            codigo: tx.codigo,
+            ubicacion: tx.ubicacion || tx.zona || '',
+            zona: tx.zona || tx.ubicacion || '',
+            audio_texto: tx.audio_texto || '',
+            formula: tx.formula || tx.calculo || '',
+            calculo: tx.calculo || tx.formula || '',
+            cantidad: tx.cantidad,
+            condicion: tx.condicion || 'BUENO',
+            ronda: tx.ronda || 1,
+            nota: tx.nota || '',
+            ...(tx.precio !== undefined && Number(tx.precio) > 0
+              ? { precio: roundNum(Number(tx.precio), 2), almacen_precio: tx.almacen_precio || '' }
+              : {}),
+            fecha_hora: tx.fecha_hora || nowPeruString(),
+            device_id: tx.device_id || state.deviceId,
+            device_alias: tx.device_alias || state.deviceAlias || state.deviceId,
+            device_info: tx.device_info || state.deviceInfo || ''
           };
-          acumuladoChanged = true;
-        } else if (!stillPendingForCode) {
-          await fetchResumenBloque(true);
+
+          const res = await callGasApi('registrar_conteo', payloadTx);
+
+          if (res && res.id_bloque && state.session && !state.session.bloque_activo) {
+            state.session.bloque_activo = { id_bloque: res.id_bloque, estado: 'ABIERTO' };
+            localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(state.session));
+            renderHeader();
+          }
+
+          // Éxito confirmado (incluye { ok: true, duplicado_evitado: true }): remover por client_tx_id
+          if (res && res.ok !== false) {
+            state.txQueue = state.txQueue.filter((q) => String(q.client_tx_id || q.uuid) !== targetId);
+            saveTxQueue();
+            sentCount++;
+            prependConfirmedUltimoLocal({
+              uuid: String(res.uuid || payloadTx.uuid || '').trim(),
+              client_tx_id: String(payloadTx.client_tx_id || payloadTx.uuid || '').trim(),
+              fecha_hora: res.fecha_hora || payloadTx.fecha_hora,
+              codigo: payloadTx.codigo,
+              cantidad: payloadTx.cantidad,
+              formula: payloadTx.formula || '',
+              condicion: payloadTx.condicion || 'BUENO',
+              zona: payloadTx.zona || '',
+              nota: payloadTx.nota || '',
+              usuario: state.session.usuario || '',
+              device_alias: payloadTx.device_alias || '',
+              device_id: payloadTx.device_id || ''
+            });
+            acumuladoChanged = true;
+          }
+
+          const totalSrv = res.total !== undefined ? Number(res.total) : Number(res.acumulado);
+          const stillPendingForCode = state.txQueue.some((other) => other.codigo === tx.codigo);
+          let tomasReal = 1;
+
+          if (Number.isFinite(totalSrv)) {
+            const prevServer = state.acumuladoMap[tx.codigo];
+            const tomasSrv = Number(res.tomas);
+            tomasReal = (Number.isFinite(tomasSrv) && tomasSrv > 0)
+              ? Math.round(tomasSrv)
+              : (prevServer ? prevServer.n : 1);
+            const candidateTs = String(res.fecha_hora || payloadTx.fecha_hora || '').trim();
+            const candidateMs = parsePeruTimestampMs(candidateTs);
+            const prevMs = prevServer ? (prevServer.tsMs || parsePeruTimestampMs(prevServer.ts)) : 0;
+            const bestTs = candidateMs >= prevMs ? (candidateTs || (prevServer ? prevServer.ts : '')) : (prevServer ? prevServer.ts : '');
+            state.acumuladoMap[tx.codigo] = {
+              t: roundNum(totalSrv, 4),
+              n: tomasReal,
+              u: state.session.usuario,
+              z: payloadTx.zona || '',
+              ts: bestTs,
+              tsMs: Math.max(candidateMs, prevMs)
+            };
+            acumuladoChanged = true;
+          } else if (!stillPendingForCode) {
+            await fetchResumenBloque(true);
+          }
+
+          // Actualizar o invalidar state.logCache de ese código tras confirmar en servidor
+          applyConfirmedTxToLogCache(payloadTx, res, totalSrv, tomasReal);
+
+          if (state.pinned && state.pinned.item.c === tx.codigo) {
+            const updatedEntry = getLogCacheEntry(tx.codigo);
+            if (updatedEntry && updatedEntry.data) {
+              state.pinned.logData = updatedEntry.data;
+              state.pinned.logLoading = false;
+              renderPinnedHistory();
+            } else {
+              renderPinnedHistory();
+              fetchLogProducto(tx.codigo, 'pinned', { force: true });
+            }
+          }
+        } catch (err) {
+          hadError = true;
+          const rawErrMsg = err && err.message ? err.message : String(err);
+          const isNoBlock = isNoActiveBlockError(rawErrMsg);
+          errorMsg = isNoBlock ? NO_ACTIVE_BLOCK_USER_MSG : rawErrMsg;
+          tx.lastError = errorMsg;
+          tx.noBlockError = isNoBlock;
+          state.txFailed = true;
+          state.lastTxError = errorMsg;
+          saveTxQueue();
+          if (state.pinned && state.pinned.item.c === tx.codigo) {
+            renderPinnedHistory();
+          }
+          break;
         }
+      }
 
-        // Actualizar o invalidar state.logCache de ese código tras confirmar en servidor
-        applyConfirmedTxToLogCache(payloadTx, res, totalSrv, tomasReal);
+      if (acumuladoChanged || hadError) {
+        renderTable({ preserveScroll: true });
+      }
 
-        if (state.pinned && state.pinned.item.c === tx.codigo) {
-          const updatedEntry = getLogCacheEntry(tx.codigo);
-          if (updatedEntry && updatedEntry.data) {
-            state.pinned.logData = updatedEntry.data;
-            state.pinned.logLoading = false;
-            renderPinnedHistory();
-          } else {
-            renderPinnedHistory();
-            fetchLogProducto(tx.codigo, 'pinned', { force: true });
+      if (!hadError) {
+        state.txFailed = false;
+        state.lastTxError = '';
+      }
+
+      // 2. Enviar fotos pendientes
+      if (state.offlineFotos.length > 0 && navigator.onLine) {
+        const remFotos = [];
+        for (const fItem of state.offlineFotos) {
+          try {
+            const res = await callGasApi('subir_foto', fItem);
+            const item = state.catalogoMap.get(fItem.codigo);
+            if (item && res.url_foto) {
+              item.ft = 1;
+              item.uf = res.url_foto;
+              catalogPhotoChanged = true;
+            }
+            sentCount++;
+          } catch (err) {
+            hadError = true;
+            if (!errorMsg) errorMsg = 'Foto: ' + (err && err.message ? err.message : String(err));
+            remFotos.push(fItem);
           }
         }
-      } catch (err) {
-        hadError = true;
-        const rawErrMsg = err && err.message ? err.message : String(err);
-        const isNoBlock = isNoActiveBlockError(rawErrMsg);
-        errorMsg = isNoBlock ? NO_ACTIVE_BLOCK_USER_MSG : rawErrMsg;
-        tx.lastError = errorMsg;
-        tx.noBlockError = isNoBlock;
-        state.txFailed = true;
-        state.lastTxError = errorMsg;
-        saveTxQueue();
-        if (state.pinned && state.pinned.item.c === tx.codigo) {
-          renderPinnedHistory();
-        }
-        break;
+        state.offlineFotos = remFotos;
+        await persistAuxOfflineQueues();
       }
+
+      // 3. Enviar artículos sin código pendientes
+      if (state.offlineSinCodigo.length > 0 && navigator.onLine) {
+        const remSC = [];
+        for (const sc of state.offlineSinCodigo) {
+          try {
+            await callGasApi('registrar_sin_codigo', sc);
+            sentCount++;
+          } catch (err) {
+            hadError = true;
+            if (!errorMsg) errorMsg = 'Sin código: ' + (err && err.message ? err.message : String(err));
+            remSC.push(sc);
+          }
+        }
+        state.offlineSinCodigo = remSC;
+        await persistAuxOfflineQueues();
+      }
+
+      if (acumuladoChanged) {
+        await persistAcumuladoCache();
+      }
+      if (catalogPhotoChanged) {
+        await persistCatalogCache();
+      }
+
+      const remainingCount = state.txQueue.length + state.offlineFotos.length + state.offlineSinCodigo.length;
+      if (hadError && errorMsg) {
+        showToast('⚠ Error al subir: ' + errorMsg);
+      } else if (manualRetry) {
+        showToast('✓ Cola sincronizada.');
+      }
+
+      return { sentCount, remainingCount, hadError, errorMsg };
+    } finally {
+      state.isSyncingTx = false;
+      state.txQueuePromise = null;
+      updateSyncStatusUI();
+    }
+  })();
+
+  state.txQueuePromise = runner;
+  return runner;
+}
+
+/**
+ * Botón ↻ Sincronizar (v12): ejecuta en estricto orden sin cerrar sesión ni pedir PIN:
+ * 1. Forzar subida primero (await processTxQueue hasta terminar, mostrando si algo queda pendiente/fallido).
+ * 2. Refrescar desde Sheet: sync_catalogo (nuevos productos, precios, fotos, saldos) + resumen_bloque.
+ * 3. Limpiar caché local de historial (state.logCache) y recargar producto abierto si aplica.
+ * 4. Re-renderizar la pestaña actual conservando búsqueda y selección + feedback visible con hora.
+ */
+async function syncFullWithSheet() {
+  if (!state.session || state.isFullSyncing) return;
+
+  const btn = document.getElementById('btn-refresh-avance');
+  const labelEl = document.getElementById('sync-refresh-label');
+  const syncStatusText = document.getElementById('sync-status-text');
+
+  if (!navigator.onLine) {
+    const pendCount = state.txQueue.length + state.offlineFotos.length + state.offlineSinCodigo.length;
+    showToast(`🟠 Sin conexión. ${pendCount > 0 ? pendCount + ' pendientes siguen en cola local.' : 'Intenta al recuperar señal.'}`);
+    return;
+  }
+
+  state.isFullSyncing = true;
+  if (btn) btn.classList.add('is-syncing');
+  if (btn) btn.disabled = true;
+
+  const pinnedCodeBefore = state.pinned ? state.pinned.item.c : '';
+  const searchBefore = document.getElementById('search-input') ? document.getElementById('search-input').value : state.searchQuery;
+  let sentCount = 0;
+  let remainingCount = 0;
+  let uploadHadError = false;
+  let uploadErrorMsg = '';
+
+  try {
+    // 1. Forzar subida primero
+    const pendingBefore = state.txQueue.length + state.offlineFotos.length + state.offlineSinCodigo.length;
+    if (pendingBefore > 0 || state.isSyncingTx) {
+      if (labelEl) labelEl.textContent = 'Guardando...';
+      if (syncStatusText) syncStatusText.textContent = '⏳ Guardando...';
+      showToast('Guardando en Sheet...');
+
+      const upRes = await processTxQueue(false);
+      sentCount = upRes ? (upRes.sentCount || 0) : 0;
+      remainingCount = upRes ? (upRes.remainingCount || 0) : (state.txQueue.length + state.offlineFotos.length + state.offlineSinCodigo.length);
+      uploadHadError = Boolean(upRes && upRes.hadError);
+      uploadErrorMsg = upRes && upRes.errorMsg ? upRes.errorMsg : '';
     }
 
-    if (acumuladoChanged || hadError) {
+    // 2. Refrescar catálogo (sync_catalogo) y conteos (resumen_bloque) desde Sheet
+    if (labelEl) labelEl.textContent = 'Actualizando...';
+    if (syncStatusText) syncStatusText.textContent = '↻ Actualizando...';
+    showToast('Actualizando catálogo y conteos...');
+
+    const syncRes = await callGasApi('sync_catalogo', {
+      forzar: true,
+      almacen: state.session.almacen
+    });
+
+    if (syncRes && syncRes.ok !== false && Array.isArray(syncRes.catalogo)) {
+      if (syncRes.ver_stock !== undefined) state.session.ver_stock = syncRes.ver_stock === true;
+      if (syncRes.editar_precio !== undefined) state.session.editar_precio = syncRes.editar_precio !== false;
+      if (syncRes.bloque_activo !== undefined) state.session.bloque_activo = syncRes.bloque_activo || null;
+      localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(state.session));
+
+      state.familias = Array.isArray(syncRes.familias) ? syncRes.familias : state.familias;
+      if (Array.isArray(syncRes.cola_reconteo)) {
+        // Preservar ubicaciones_ronda1 existentes si ya se conocían en sesión
+        const prevUbicsMap = new Map();
+        state.colaReconteo.forEach((r) => {
+          if (r && r.codigo) prevUbicsMap.set(r.codigo, r.ubicaciones_ronda1 || []);
+        });
+        state.colaReconteo = syncRes.cola_reconteo.map((r) => ({
+          codigo: r.codigo,
+          ubicaciones_ronda1: (Array.isArray(r.ubicaciones_ronda1) && r.ubicaciones_ronda1.length > 0)
+            ? r.ubicaciones_ronda1
+            : (prevUbicsMap.get(r.codigo) || [])
+        }));
+      }
+
+      indexCatalog(syncRes.catalogo);
+      await persistCatalogCache();
+      renderHeader();
+      renderFamiliasSelect();
+      renderReconteoTabBadge();
+    }
+
+    await fetchResumenBloque(true);
+
+    // 3. Limpiar caché local de historial y recargar producto abierto conservando búsqueda y selección
+    state.logCache.clear();
+    state.logRequestSeq++;
+    state.modalLogRequestSeq++;
+
+    if (pinnedCodeBefore && state.pinned && state.pinned.item.c === pinnedCodeBefore) {
+      const refreshedItem = state.catalogoMap.get(pinnedCodeBefore);
+      if (refreshedItem) {
+        state.pinned.item = refreshedItem;
+        renderPinnedPanel({ syncInputVal: false, focusOnSelect: false });
+      }
+      fetchLogProducto(pinnedCodeBefore, 'pinned', { force: true });
+    }
+
+    const searchInputEl = document.getElementById('search-input');
+    if (searchInputEl && searchInputEl.value !== searchBefore) {
+      searchInputEl.value = searchBefore;
+    }
+
+    if (state.activeTab === 'reconteo') {
+      renderReconteoList();
+      renderFilterChips();
+    } else {
       renderTable({ preserveScroll: true });
     }
 
-    if (!hadError) {
-      state.txFailed = false;
-      state.lastTxError = '';
+    // 4. Feedback visible final con hora HH:MM:SS
+    const horaTxt = nowPeruString().substring(11, 19);
+    const pendNow = state.txQueue.length + state.offlineFotos.length + state.offlineSinCodigo.length;
+    if (pendNow > 0 || uploadHadError) {
+      const errDetail = uploadErrorMsg ? ` (${uploadErrorMsg})` : '';
+      showToast(`⚠ Sincronizado (${horaTxt}) · ${sentCount} enviados · ${pendNow} pendientes en cola${errDetail}`);
+    } else {
+      showToast(`✓ Sincronizado con Sheet (${horaTxt}) · ${sentCount} enviados`);
     }
-
-    // 2. Enviar fotos pendientes
-    if (state.offlineFotos.length > 0 && navigator.onLine) {
-      const remFotos = [];
-      for (const fItem of state.offlineFotos) {
-        try {
-          const res = await callGasApi('subir_foto', fItem);
-          const item = state.catalogoMap.get(fItem.codigo);
-          if (item && res.url_foto) {
-            item.ft = 1;
-            item.uf = res.url_foto;
-            catalogPhotoChanged = true;
-          }
-        } catch (err) {
-          hadError = true;
-          if (!errorMsg) errorMsg = 'Foto: ' + (err && err.message ? err.message : String(err));
-          remFotos.push(fItem);
-        }
-      }
-      state.offlineFotos = remFotos;
-      await persistAuxOfflineQueues();
-    }
-
-    // 3. Enviar artículos sin código pendientes
-    if (state.offlineSinCodigo.length > 0 && navigator.onLine) {
-      const remSC = [];
-      for (const sc of state.offlineSinCodigo) {
-        try {
-          await callGasApi('registrar_sin_codigo', sc);
-        } catch (err) {
-          hadError = true;
-          if (!errorMsg) errorMsg = 'Sin código: ' + (err && err.message ? err.message : String(err));
-          remSC.push(sc);
-        }
-      }
-      state.offlineSinCodigo = remSC;
-      await persistAuxOfflineQueues();
-    }
-
-    if (acumuladoChanged) {
-      await persistAcumuladoCache();
-    }
-    if (catalogPhotoChanged) {
-      await persistCatalogCache();
-    }
-
-    if (hadError && errorMsg) {
-      showToast('⚠ Error al subir: ' + errorMsg);
-    } else if (manualRetry) {
-      showToast('✓ Cola sincronizada.');
-    }
+  } catch (err) {
+    const errTxt = (err && err.message) ? err.message : String(err);
+    showToast('⚠ Error al sincronizar: ' + errTxt);
   } finally {
-    state.isSyncingTx = false;
+    state.isFullSyncing = false;
+    if (btn) {
+      btn.classList.remove('is-syncing');
+      btn.disabled = false;
+    }
+    if (labelEl) labelEl.textContent = 'Sincronizar';
     updateSyncStatusUI();
   }
 }
@@ -2527,7 +2681,10 @@ function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
     ? ` data-history-edit="1" data-pending="${isPending ? '1' : '0'}" data-tx-key="${escapeHtml(txKey)}" data-uuid="${escapeHtml(uuidStr)}" data-code="${escapeHtml(codigo)}"`
     : '';
   const editIconHtml = editable
-    ? '<span class="history-edit-icon" title="Editar / corregir toma">✎</span>'
+    ? '<span class="history-edit-icon" title="Corregir toma (anular y volver a digitar)">✎</span>'
+    : '';
+  const annulBtnHtml = editable
+    ? `<button type="button" data-history-annul="1" data-pending="${isPending ? '1' : '0'}" data-tx-key="${escapeHtml(txKey)}" data-uuid="${escapeHtml(uuidStr)}" data-code="${escapeHtml(codigo)}" class="history-btn-annul" title="Solo anular (si te equivocaste de código)">Anular</button>`
     : '';
   const notaLineHtml = notaTxt
     ? `<div class="history-line-note">📝 ${escapeHtml(notaTxt)}</div>`
@@ -2571,6 +2728,7 @@ function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
             ${escapeHtml(qtySign + formatQty(qtyNum))}${calc ? `<span class="history-formula">(${escapeHtml(calc)})</span>` : ''}
           </div>
           ${discardBtnHtml}
+          ${annulBtnHtml}
           ${editIconHtml}
         </div>
       </div>`;
@@ -2601,6 +2759,7 @@ function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
         <div class="history-row-qty">
           ${escapeHtml(qtySign + formatQty(qtyNum))}${calc ? `<span class="history-formula">(${escapeHtml(calc)})</span>` : ''}
         </div>
+        ${annulBtnHtml}
         ${editIconHtml}
       </div>
     </div>`;
@@ -3121,17 +3280,27 @@ function buildRecentInventoriedHtml() {
         const discardRecentBtn = isNoBlockRecent
           ? `<button type="button" data-action="discard-blocked-tx" data-tx-id="${escapeHtml(entry.client_tx_id || entry.uuid)}" class="btn-inline-discard" title="Descartar prueba antigua sin bloque activo">Descartar</button>`
           : '';
-        const corregirBtn = canCorrect
-          ? `<button type="button" data-action="correct-recent" data-recent-key="${escapeHtml(entry._key)}" class="recent-btn-corregir" title="Corregir esta toma">Corregir</button>`
+        const annulRecentBtn = canCorrect
+          ? `<button type="button" data-action="annul-recent" data-recent-key="${escapeHtml(entry._key)}" class="recent-btn-annul" title="Solo anular (error de código)">Anular</button>`
           : '';
+        const corregirBtn = canCorrect
+          ? `<button type="button" data-action="correct-recent" data-recent-key="${escapeHtml(entry._key)}" class="recent-btn-corregir" title="Anular y corregir esta toma">Corregir</button>`
+          : '';
+
+        const thumbUrl = (catItem && catItem.ft === 1 && catItem.uf) ? getDriveThumbUrl(catItem.uf, 120) : '';
+        const thumbHtml = thumbUrl
+          ? `<button type="button" data-action="view-recent-photo" data-code="${escapeHtml(entry.codigo)}" class="recent-thumb-btn" title="Ver foto ampliada" aria-label="Ver foto de ${escapeHtml(entry.codigo)}"><img src="${escapeHtml(thumbUrl)}" alt="" class="recent-thumb-img" width="36" height="36" loading="lazy" decoding="async" onerror="this.style.display='none';if(this.parentNode){this.parentNode.classList.add('is-placeholder');}"><span class="recent-thumb-placeholder" aria-hidden="true">▫</span></button>`
+          : '<div class="recent-thumb-btn is-placeholder" aria-hidden="true"><span class="recent-thumb-placeholder">▫</span></div>';
 
         html += `
           <div data-action="select-recent" data-code="${escapeHtml(entry.codigo)}" class="${rowCls}">
+            ${thumbHtml}
             <div class="recent-row-main truncate">
               ${statusPrefix}<strong class="tabular-nums" style="color:#0F172A;">${escapeHtml(fechaTxt)}</strong> · <span style="color:#0F172A;font-weight:650;">${escapeHtml(shortDesc)}</span> <span class="recent-code-tag">${escapeHtml(entry.codigo)}</span>${famRecentHtml} · <span class="${qtyCls}">${escapeHtml(qtyTxt)}</span> · ${escapeHtml(zonaTxt)} · ${escapeHtml(userTxt)}
             </div>
             <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
               ${discardRecentBtn}
+              ${annulRecentBtn}
               ${corregirBtn}
             </div>
           </div>`;
@@ -5243,12 +5412,179 @@ function handleCorrectRecentAction(recentKey) {
   startEditCountEntry(entry);
 }
 
+function findConfirmedHistoryEntry(uuid, fallbackCode = '') {
+  if (!uuid) return null;
+  let confirmedItem = null;
+  if (state.pinned && state.pinned.logData && Array.isArray(state.pinned.logData.items)) {
+    confirmedItem = state.pinned.logData.items.find((x) => String(x.uuid || '').trim() === uuid);
+  }
+  if (!confirmedItem && state.modalLogData && Array.isArray(state.modalLogData.items)) {
+    confirmedItem = state.modalLogData.items.find((x) => String(x.uuid || '').trim() === uuid);
+  }
+  if (!confirmedItem && Array.isArray(state.ultimosBloque)) {
+    confirmedItem = state.ultimosBloque.find((x) => String(x.uuid || '').trim() === uuid);
+  }
+  if (!confirmedItem) return null;
+  return {
+    ...confirmedItem,
+    codigo: confirmedItem.codigo || fallbackCode
+  };
+}
+
+function handleAnnulRecentAction(recentKey) {
+  if (!state.session || !recentKey) return;
+  const recentList = getRecentInventoriedItems(6);
+  const entry = recentList.find((r) => r._key === recentKey);
+  if (!entry || !canUserCorrectRecent(entry)) return;
+  promptSoloAnularEntry(entry);
+}
+
+function promptSoloAnularEntry(entry) {
+  if (!state.session || !entry || !entry.codigo) return;
+  const item = state.catalogoMap.get(entry.codigo);
+  const descShort = item ? shortenDesc(item.d, 48) : entry.codigo;
+  const qtySign = Number(entry.cantidad) >= 0 ? '+' : '';
+  const ok = window.confirm(
+    `¿Solo anular esta toma?\n` +
+    `${entry.codigo} · ${descShort}\n` +
+    `Cantidad: ${qtySign}${formatQty(entry.cantidad)}${entry.zona ? ' · Zona: ' + entry.zona : ''}\n\n` +
+    `Quedará auditada como ANULADO sin reabrir ni precargar este código.`
+  );
+  if (!ok) return;
+  executeSoloAnularEntry(entry);
+}
+
+async function executeSoloAnularEntry(entry, triggerBtn = null) {
+  if (!state.session || !entry || !entry.codigo) return;
+
+  // Caso A: Pendiente local en cola (sin subir aún a Sheets)
+  const targetTxKey = String(entry.client_tx_id || entry.uuid || '').trim();
+  const localTx = targetTxKey
+    ? state.txQueue.find((q) => {
+        const qTx = String(q.client_tx_id || '').trim();
+        const qUid = String(q.uuid || '').trim();
+        return (qTx && qTx === targetTxKey) || (qUid && qUid === targetTxKey);
+      })
+    : null;
+
+  if (localTx) {
+    const removeId = String(localTx.client_tx_id || localTx.uuid).trim();
+    state.txQueue = state.txQueue.filter((q) => String(q.client_tx_id || q.uuid).trim() !== removeId);
+    const withErr = state.txQueue.find((t) => t.lastError);
+    state.txFailed = Boolean(withErr);
+    state.lastTxError = withErr ? withErr.lastError : '';
+    if (state.lastSavedForUndo && state.lastSavedForUndo.uuid === removeId) {
+      hideToast();
+      state.lastSavedForUndo = null;
+    }
+    saveTxQueue();
+    invalidateLogCacheForCode(entry.codigo, true);
+    closeModal('modal-corregir');
+    closeModal('modal-log-producto');
+    if (state.pinned && state.pinned.item.c === entry.codigo) {
+      unpinProduct({ returnFocusSearch: true });
+    } else {
+      focusSearchInputOnDesktop(true);
+    }
+    renderTable({ preserveScroll: true });
+    playBeep('stop');
+    showToast('Toma anulada. Ahora busca el código correcto.');
+    return;
+  }
+
+  // Caso B: Confirmada en Google Sheets
+  if (!entry.uuid) return;
+  if (!navigator.onLine) {
+    playBeep('error');
+    showToast('Sin conexión para anular un registro ya confirmado en el Sheet.');
+    return;
+  }
+
+  const errEl = document.getElementById('modal-corregir-error');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
+  const btnCorregir = document.getElementById('btn-confirm-corregir');
+  const prevBtnTxt = triggerBtn ? triggerBtn.textContent : '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = 'Anulando...';
+  }
+  if (btnCorregir) btnCorregir.disabled = true;
+
+  try {
+    await callGasApi('anular_conteo', { uuid: entry.uuid });
+
+    state.ultimosBloque = state.ultimosBloque.filter((u) => String(u.uuid || '').trim() !== entry.uuid);
+    removeAnnulledUuidFromLogCache(entry.codigo, entry.uuid);
+    invalidateLogCacheForCode(entry.codigo, true);
+
+    closeModal('modal-corregir');
+    closeModal('modal-log-producto');
+    state.modalCorregirEntry = null;
+
+    // NO reabrir ni precargar el formulario de cantidad de ese código erróneo
+    if (state.pinned && state.pinned.item.c === entry.codigo) {
+      unpinProduct({ returnFocusSearch: false });
+    }
+
+    await fetchResumenBloque(true);
+    renderTable({ preserveScroll: true });
+    playBeep('stop');
+    showToast('Toma anulada. Ahora busca el código correcto.');
+    focusSearchInputOnDesktop(true);
+  } catch (err) {
+    const realMsg = (err && err.message) ? err.message : String(err);
+    playBeep('error');
+    if (errEl) {
+      errEl.textContent = realMsg;
+      errEl.classList.remove('hidden');
+    }
+    showToast('No se pudo anular: ' + realMsg);
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = prevBtnTxt || 'Solo anular';
+    }
+    if (btnCorregir) btnCorregir.disabled = false;
+  }
+}
+
 function handleHistoryRowClick(e) {
   const discardBtn = e.target.closest('[data-discard-tx]');
   if (discardBtn) {
     e.preventDefault();
     e.stopPropagation();
     promptDiscardQueueTx(discardBtn.getAttribute('data-discard-tx'));
+    return;
+  }
+
+  const annulBtn = e.target.closest('[data-history-annul="1"]');
+  if (annulBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!state.session) return;
+    const isPending = annulBtn.getAttribute('data-pending') === '1';
+    const txKey = String(annulBtn.getAttribute('data-tx-key') || '').trim();
+    const uuid = String(annulBtn.getAttribute('data-uuid') || '').trim();
+    const codigo = String(annulBtn.getAttribute('data-code') || (state.pinned ? state.pinned.item.c : '')).trim();
+    if (isPending || txKey) {
+      const localTx = state.txQueue.find((q) => {
+        const qTx = String(q.client_tx_id || '').trim();
+        const qUid = String(q.uuid || '').trim();
+        return (txKey && (qTx === txKey || qUid === txKey)) || (uuid && qUid === uuid);
+      });
+      if (localTx) {
+        promptSoloAnularEntry(localTx);
+        return;
+      }
+    }
+    const found = findConfirmedHistoryEntry(uuid, codigo);
+    if (found && canUserEditHistoryItem(found, false)) {
+      promptSoloAnularEntry(found);
+    }
     return;
   }
 
@@ -5272,24 +5608,9 @@ function handleHistoryRowClick(e) {
     }
   }
 
-  if (!uuid) return;
-
-  let confirmedItem = null;
-  if (state.pinned && state.pinned.logData && Array.isArray(state.pinned.logData.items)) {
-    confirmedItem = state.pinned.logData.items.find((x) => String(x.uuid || '').trim() === uuid);
-  }
-  if (!confirmedItem && state.modalLogData && Array.isArray(state.modalLogData.items)) {
-    confirmedItem = state.modalLogData.items.find((x) => String(x.uuid || '').trim() === uuid);
-  }
-  if (!confirmedItem && Array.isArray(state.ultimosBloque)) {
-    confirmedItem = state.ultimosBloque.find((x) => String(x.uuid || '').trim() === uuid);
-  }
+  const confirmedItem = findConfirmedHistoryEntry(uuid, codigo);
   if (!confirmedItem) return;
-
-  startEditCountEntry({
-    ...confirmedItem,
-    codigo: confirmedItem.codigo || codigo
-  });
+  startEditCountEntry(confirmedItem);
 }
 
 async function confirmCorregirSheetEntry() {
@@ -5549,7 +5870,7 @@ function setInformeExportButtonsBusy(busy, activeBtnId = '', busyLabel = '') {
   const ids = ['btn-export-xlsx', 'btn-export-pdf', 'btn-export-csv'];
   const defaults = {
     'btn-export-xlsx': '📥 Exportar Excel (.xlsx)',
-    'btn-export-pdf': '🖨 Exportar PDF / Imprimir',
+    'btn-export-pdf': '🖨 Imprimir / Guardar PDF',
     'btn-export-csv': '📄 Descargar CSV (Excel)'
   };
   ids.forEach((id) => {
@@ -5720,35 +6041,40 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
   const parts = Array.isArray(k.participantes) ? k.participantes : [];
 
   const css = `
-    .rpt-doc { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; color: #0F172A; font-size: 10.5px; line-height: 1.35; }
-    .rpt-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0F172A; padding-bottom: 8px; margin-bottom: 10px; gap: 12px; }
-    .rpt-title { margin: 0; font-size: 15px; font-weight: 800; letter-spacing: -0.01em; }
-    .rpt-sub { margin: 2px 0 0; font-size: 11px; color: #334155; font-weight: 600; }
-    .rpt-meta-right { text-align: right; font-size: 10px; color: #475569; font-variant-numeric: tabular-nums; }
-    .rpt-kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 8px; }
-    .rpt-kpi { border: 1px solid #CBD5E1; border-radius: 6px; padding: 5px 7px; background: #F8FAFC; }
-    .rpt-kpi-lbl { display: block; font-size: 8.5px; font-weight: 700; text-transform: uppercase; color: #64748B; }
-    .rpt-kpi-val { font-size: 12px; font-weight: 800; color: #0F172A; font-variant-numeric: tabular-nums; }
-    .rpt-parts { border: 1px solid #E2E8F0; border-radius: 6px; padding: 5px 8px; margin-bottom: 12px; font-size: 10px; color: #334155; background: #FFFFFF; }
-    .rpt-sec-title { margin: 12px 0 5px; font-size: 11.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.03em; color: #0F172A; }
-    .rpt-tbl { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 9.5px; font-variant-numeric: tabular-nums; }
-    .rpt-tbl th { background: #1E293B; color: #FFFFFF; font-weight: 700; text-align: left; padding: 4.5px 6px; border: 1px solid #1E293B; }
-    .rpt-tbl td { padding: 4px 6px; border: 1px solid #CBD5E1; vertical-align: top; }
+    .rpt-doc { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; color: #0F172A; font-size: 10px; line-height: 1.3; }
+    .rpt-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0F172A; padding-bottom: 7px; margin-bottom: 8px; gap: 12px; }
+    .rpt-title { margin: 0; font-size: 14px; font-weight: 800; letter-spacing: -0.01em; }
+    .rpt-sub { margin: 2px 0 0; font-size: 10.5px; color: #334155; font-weight: 600; }
+    .rpt-meta-right { text-align: right; font-size: 9.5px; color: #475569; font-variant-numeric: tabular-nums; }
+    .rpt-kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 7px; }
+    .rpt-kpi { border: 1px solid #CBD5E1; border-radius: 6px; padding: 4px 6px; background: #F8FAFC; }
+    .rpt-kpi-lbl { display: block; font-size: 8px; font-weight: 700; text-transform: uppercase; color: #64748B; }
+    .rpt-kpi-val { font-size: 11.5px; font-weight: 800; color: #0F172A; font-variant-numeric: tabular-nums; }
+    .rpt-parts { border: 1px solid #E2E8F0; border-radius: 6px; padding: 4px 8px; margin-bottom: 10px; font-size: 9.5px; color: #334155; background: #FFFFFF; }
+    .rpt-sec-title { margin: 8px 0 4px; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.03em; color: #0F172A; }
+    .rpt-tbl { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 9px; font-variant-numeric: tabular-nums; }
+    .rpt-tbl th { background: #1E293B; color: #FFFFFF; font-weight: 700; text-align: left; padding: 4px 5px; border: 1px solid #1E293B; }
+    .rpt-tbl td { padding: 3.5px 5px; border: 1px solid #CBD5E1; vertical-align: middle; }
     .rpt-tbl tr:nth-child(even) td { background: #F8FAFC; }
+    .rpt-foto-cell { text-align: center; width: 42px; padding: 2px !important; }
+    .rpt-thumb { width: 34px; height: 34px; object-fit: cover; border-radius: 4px; border: 1px solid #CBD5E1; display: block; margin: 0 auto; background: #F1F5F9; }
+    .rpt-thumb-ph { width: 34px; height: 34px; border-radius: 4px; border: 1px dashed #CBD5E1; margin: 0 auto; display: flex; align-items: center; justify-content: center; color: #94A3B8; font-size: 10px; background: #F8FAFC; }
     .rpt-num { text-align: right; font-weight: 700; white-space: nowrap; }
     .rpt-fam { color: #0369A1; font-weight: 700; }
     .rpt-note { color: #475569; font-style: italic; }
-    .rpt-signs { margin-top: 32px; display: grid; grid-template-columns: 1fr 1fr; gap: 36px; page-break-inside: avoid; }
-    .rpt-sign-box { padding-top: 28px; text-align: center; }
-    .rpt-sign-line { border-top: 1px solid #334155; padding-top: 5px; font-size: 10.5px; font-weight: 700; color: #0F172A; }
-    .rpt-sign-sub { font-size: 9.5px; color: #64748B; margin-top: 2px; }
-    .rpt-toolbar { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 0 14px; }
+    .rpt-signs { margin-top: 26px; display: grid; grid-template-columns: 1fr 1fr; gap: 36px; page-break-inside: avoid; }
+    .rpt-sign-box { padding-top: 24px; text-align: center; }
+    .rpt-sign-line { border-top: 1px solid #334155; padding-top: 5px; font-size: 10px; font-weight: 700; color: #0F172A; }
+    .rpt-sign-sub { font-size: 9px; color: #64748B; margin-top: 2px; }
+    .rpt-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0 12px; border-bottom: 1px solid #E2E8F0; margin-bottom: 12px; }
+    .rpt-toolbar-note { font-size: 11px; color: #64748B; }
     .rpt-btn { padding: 7px 14px; border-radius: 7px; border: 1px solid #CBD5E1; background: #0F172A; color: #FFFFFF; font-weight: 700; font-size: 12px; cursor: pointer; }
     .rpt-btn--sec { background: #F1F5F9; color: #0F172A; }
+    @page { size: A4 landscape; margin: 10mm; }
     @media print {
-      @page { size: A4 portrait; margin: 11mm; }
       .rpt-toolbar { display: none !important; }
       .rpt-tbl tr { page-break-inside: avoid; }
+      body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     }
   `;
 
@@ -5758,10 +6084,17 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
 
   let rowsResHtml = '';
   if (resumen.length === 0) {
-    const colSpanRes = 10 + (canSeeStock ? 2 : 0) + (includePrice ? 1 : 0);
+    const colSpanRes = 11 + (canSeeStock ? 2 : 0) + (includePrice ? 1 : 0);
     rowsResHtml = `<tr><td colspan="${colSpanRes}" style="text-align:center;color:#64748B;padding:10px;">Sin productos inventariados en el filtro seleccionado.</td></tr>`;
   } else {
     resumen.forEach((p) => {
+      const catItem = state.catalogoMap.get(String(p.codigo || '').trim());
+      const rawFoto = p.foto_url || (catItem ? catItem.uf : '') || '';
+      const thumb160 = rawFoto ? getDriveThumbUrl(rawFoto, 160) : '';
+      const fotoCellHtml = thumb160
+        ? `<img src="${escapeHtml(thumb160)}" alt="" class="rpt-thumb" onerror="this.outerHTML='<div class=&quot;rpt-thumb-ph&quot;>▫</div>';">`
+        : '<div class="rpt-thumb-ph">▫</div>';
+
       const famFmt = formatFamilia(p.familia);
       const marcaFam = [
         p.marca ? escapeHtml(p.marca) : '',
@@ -5778,6 +6111,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
 
       rowsResHtml += `
         <tr>
+          <td class="rpt-foto-cell">${fotoCellHtml}</td>
           <td><strong>${escapeHtml(p.codigo)}</strong></td>
           <td>${escapeHtml(p.descripcion)}</td>
           <td>${marcaFam}</td>
@@ -5799,8 +6133,11 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
     <div class="rpt-doc">
       ${includeFullDocWrapper ? `
       <div class="rpt-toolbar">
-        <button type="button" class="rpt-btn" onclick="window.print()">🖨 Imprimir / Guardar PDF</button>
-        <button type="button" class="rpt-btn rpt-btn--sec" onclick="window.close()">Cerrar</button>
+        <span class="rpt-toolbar-note">Vista de impresión A4 horizontal (respaldo HTML). Espera la carga de miniaturas si aún cargan.</span>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="rpt-btn" onclick="window.print()">🖨 Imprimir / Guardar PDF</button>
+          <button type="button" class="rpt-btn rpt-btn--sec" onclick="window.close()">Cerrar</button>
+        </div>
       </div>` : ''}
       <header class="rpt-head">
         <div>
@@ -5831,19 +6168,20 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
       <table class="rpt-tbl">
         <thead>
           <tr>
+            <th style="width:42px;text-align:center;">Foto</th>
             <th style="width:58px;">Código</th>
             <th>Descripción</th>
-            <th style="width:110px;">Marca · (Familia)</th>
+            <th style="width:118px;">Marca · (Familia)</th>
             <th style="width:34px;">Und</th>
-            ${includePrice ? '<th style="width:54px;text-align:right;">Precio Tienda</th>' : ''}
+            ${includePrice ? '<th style="width:62px;text-align:right;">Precio Tienda</th>' : ''}
             <th style="width:54px;text-align:right;">Físico</th>
             ${canSeeStock ? '<th style="width:50px;text-align:right;">Sist.</th><th style="width:50px;text-align:right;">Dif.</th>' : ''}
             <th style="width:36px;text-align:right;">Tom.</th>
-            <th style="width:70px;">Condición</th>
-            <th style="width:72px;">Zonas</th>
-            <th style="width:62px;">Horario</th>
-            <th style="width:72px;">Usuarios</th>
-            <th style="width:88px;">Notas</th>
+            <th style="width:76px;">Condición</th>
+            <th style="width:80px;">Zonas</th>
+            <th style="width:66px;">Horario</th>
+            <th style="width:78px;">Usuarios</th>
+            <th style="width:96px;">Notas</th>
           </tr>
         </thead>
         <tbody>${rowsResHtml}</tbody>
@@ -5866,6 +6204,37 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
   }
 
   const docTitle = escapeHtml((report.filename_base || 'Informe_Inventario') + ' — PDF');
+  const waitAndPrintScript = `
+    <script>
+      (function() {
+        var printed = false;
+        function doPrint() {
+          if (printed) return;
+          printed = true;
+          try { window.focus(); window.print(); } catch (_) {}
+        }
+        var imgs = Array.prototype.slice.call(document.querySelectorAll('img.rpt-thumb'));
+        if (imgs.length === 0) {
+          setTimeout(doPrint, 250);
+          return;
+        }
+        var pending = imgs.length;
+        var doneOne = function() {
+          pending -= 1;
+          if (pending <= 0) setTimeout(doPrint, 180);
+        };
+        imgs.forEach(function(img) {
+          if (img.complete) {
+            doneOne();
+          } else {
+            img.addEventListener('load', doneOne, { once: true });
+            img.addEventListener('error', doneOne, { once: true });
+          }
+        });
+        setTimeout(doPrint, 4500);
+      })();
+    <\/script>`;
+
   return `<!DOCTYPE html>
 <html lang="es-PE">
 <head>
@@ -5874,8 +6243,9 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
   <title>${docTitle}</title>
   <style>${css}</style>
 </head>
-<body style="margin:0;padding:14px 18px;background:#FFFFFF;">
+<body style="margin:0;padding:12px 16px;background:#FFFFFF;">
   ${bodyInner}
+  ${waitAndPrintScript}
 </body>
 </html>`;
 }
@@ -5884,62 +6254,107 @@ async function exportInformePdfPrint() {
   if (!state.session || state.informe.exporting) return;
   showInformeError('', false);
 
-  const params = getInformeParams();
-  let reportData = (state.informe.data && state.informe.dataKey === params.key)
-    ? state.informe.data
-    : null;
-
-  // Si aún no está cargado el JSON para estos filtros, abrir la ventana sincrónicamente antes del await evita bloqueo de popups
-  let printWin = null;
+  // 1. Abrir pestaña nueva SINCRÓNICAMENTE dentro del click (evita bloqueo de popups en Firefox/Chrome)
+  let pdfTab = null;
   try {
-    printWin = window.open('', '_blank');
+    pdfTab = window.open('', '_blank');
   } catch (_) {
-    printWin = null;
+    pdfTab = null;
   }
 
-  if (!reportData) {
-    if (printWin && printWin.document) {
-      printWin.document.write('<p style="font-family:sans-serif;padding:20px;">Preparando informe A4...</p>');
-    }
-    setInformeExportButtonsBusy(true, 'btn-export-pdf', '⏳ Preparando PDF...');
-    reportData = await loadInformePreview();
-    setInformeExportButtonsBusy(false);
-    if (!reportData) {
-      if (printWin) {
-        try { printWin.close(); } catch (_) {}
-      }
-      return;
-    }
+  if (pdfTab && pdfTab.document) {
+    pdfTab.document.open();
+    pdfTab.document.write(
+      '<!DOCTYPE html><html lang="es-PE"><head><meta charset="UTF-8"><title>Generando PDF...</title></head>' +
+      '<body style="margin:0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#F8FAFC;color:#0F172A;">' +
+      '<div style="text-align:center;padding:24px;"><div style="font-size:18px;font-weight:750;margin-bottom:6px;">Generando PDF consolidado...</div>' +
+      '<div style="font-size:13px;color:#64748B;">Preparando hoja A4 horizontal con fotos y precios de tienda.</div></div></body></html>'
+    );
+    pdfTab.document.close();
   }
 
-  if (printWin && printWin.document) {
-    printWin.document.open();
-    printWin.document.write(buildPrintableReportHtml(reportData, true));
-    printWin.document.close();
-    setTimeout(() => {
-      try {
-        printWin.focus();
-        printWin.print();
-      } catch (_) {}
-    }, 220);
+  if (!navigator.onLine) {
+    if (pdfTab && !pdfTab.closed) {
+      try { pdfTab.close(); } catch (_) {}
+    }
+    showInformeError('Sin conexión a internet para generar el PDF consolidado.', false);
     return;
   }
 
-  // Fallback para PWA instalada en celular donde window.open puede estar bloqueado
-  const printRoot = document.getElementById('print-report-root');
-  if (!printRoot) return;
-  printRoot.innerHTML = buildPrintableReportHtml(reportData, false);
-  document.body.classList.add('is-printing-report');
-  const cleanupPrint = () => {
-    document.body.classList.remove('is-printing-report');
-    printRoot.innerHTML = '';
-    window.removeEventListener('afterprint', cleanupPrint);
-  };
-  window.addEventListener('afterprint', cleanupPrint);
-  setTimeout(() => {
-    window.print();
-    setTimeout(cleanupPrint, 2500);
-  }, 100);
+  const params = getInformeParams();
+  setInformeExportButtonsBusy(true, 'btn-export-pdf', '⏳ Generando PDF...');
+
+  try {
+    // 2. Llamar a backend reporte_dia con formato: 'pdf'
+    const res = await callGasApi('reporte_dia', {
+      id_bloque: params.id_bloque,
+      fecha: params.fecha,
+      alcance: params.alcance,
+      almacen: params.almacen,
+      formato: 'pdf'
+    });
+
+    if (res && res.base64) {
+      const binary = atob(res.base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: res.mime || 'application/pdf' });
+      const filename = res.filename || ('Consolidado_Inventario_' + params.fecha + '.pdf');
+
+      if (pdfTab && !pdfTab.closed) {
+        const blobUrl = URL.createObjectURL(blob);
+        try {
+          pdfTab.location.href = blobUrl;
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 120000);
+          playBeep('success');
+          showToast('✓ PDF consolidado abierto en pestaña nueva.');
+          return;
+        } catch (_) {
+          // Si el navegador impide redirigir pestaña a blob URL, descargar directamente
+          try { pdfTab.close(); } catch (__) {}
+          URL.revokeObjectURL(blobUrl);
+        }
+      }
+
+      triggerBlobDownload(blob, filename);
+      playBeep('success');
+      showToast('✓ PDF descargado: ' + filename);
+      return;
+    }
+
+    throw new Error((res && res.error) ? res.error : 'El servidor no devolvió el PDF.');
+  } catch (err) {
+    // 3. Respaldo HTML limpio A4 horizontal SOLO dentro de pdfTab (pestaña nueva independiente, NUNCA dentro de la app)
+    const errMsg = (err && err.message) ? err.message : String(err);
+    let reportData = (state.informe.data && state.informe.dataKey === params.key)
+      ? state.informe.data
+      : null;
+
+    if (!reportData) {
+      reportData = await loadInformePreview();
+    }
+
+    if (!reportData) {
+      if (pdfTab && !pdfTab.closed) {
+        try { pdfTab.close(); } catch (_) {}
+      }
+      showInformeError('No se pudo generar el PDF: ' + errMsg, true);
+      return;
+    }
+
+    if (pdfTab && !pdfTab.closed && pdfTab.document) {
+      pdfTab.document.open();
+      pdfTab.document.write(buildPrintableReportHtml(reportData, true));
+      pdfTab.document.close();
+      showToast('ℹ Respaldo HTML A4 horizontal abierto en pestaña nueva (' + errMsg + ').');
+    } else {
+      showInformeError('Tu navegador bloqueó la pestaña nueva del PDF. Permite ventanas emergentes (popups) para este sitio o descarga Excel/CSV.', true);
+    }
+  } finally {
+    setInformeExportButtonsBusy(false);
+  }
 }
 
 /* ============================================================================
@@ -6269,14 +6684,7 @@ function bindEvents() {
     showToast('✓ Catálogo actualizado.');
   });
 
-  document.getElementById('btn-refresh-avance').addEventListener('click', async () => {
-    if (!navigator.onLine) {
-      showToast('Sin señal para consultar avance.');
-      return;
-    }
-    if (state.txQueue.length > 0) await processTxQueue(false);
-    await fetchResumenBloque(false);
-  });
+  document.getElementById('btn-refresh-avance').addEventListener('click', syncFullWithSheet);
 
   const handleQueuePillClick = () => {
     if (!navigator.onLine) {
@@ -6517,6 +6925,19 @@ function bindEvents() {
       e.stopPropagation();
       const txId = actionEl.getAttribute('data-tx-id');
       if (txId) promptDiscardQueueTx(txId);
+      return;
+    }
+    if (action === 'view-recent-photo' && code) {
+      e.stopPropagation();
+      if (!actionEl.classList.contains('is-placeholder')) {
+        openPhotoViewerModal(code);
+      }
+      return;
+    }
+    if (action === 'annul-recent') {
+      e.stopPropagation();
+      const recentKey = actionEl.getAttribute('data-recent-key');
+      handleAnnulRecentAction(recentKey);
       return;
     }
     if (action === 'correct-recent') {
@@ -6841,6 +7262,10 @@ function bindEvents() {
 
   document.getElementById('btn-save-precio').addEventListener('click', submitSuggestPrice);
   document.getElementById('btn-confirm-corregir').addEventListener('click', confirmCorregirSheetEntry);
+  document.getElementById('btn-confirm-solo-anular').addEventListener('click', (e) => {
+    if (!state.modalCorregirEntry) return;
+    executeSoloAnularEntry(state.modalCorregirEntry, e.currentTarget);
+  });
 
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', () => closeModal(btn.getAttribute('data-close-modal')));

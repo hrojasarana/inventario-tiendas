@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=11">
+  <link rel="stylesheet" href="./styles.css?v=12">
 </head>
 <body>
 
@@ -142,10 +142,12 @@
           <button
             type="button"
             id="btn-refresh-avance"
-            title="Actualizar avance del bloque"
-            class="header-btn header-btn-icon"
+            title="Sincronizar con Sheet: guardar pendientes y actualizar catálogo, precios, fotos y conteos"
+            aria-label="Sincronizar con Sheet"
+            class="header-btn header-btn-sync"
           >
-            ↻
+            <span id="sync-refresh-icon" class="sync-refresh-icon" aria-hidden="true">↻</span>
+            <span id="sync-refresh-label" class="header-btn-sync-label">Sincronizar</span>
           </button>
           <button
             type="button"
@@ -662,10 +664,11 @@
       <div id="modal-corregir-summary" class="info-card-subtle"></div>
       <p id="modal-corregir-error" class="alert-box alert-error hidden"></p>
       <p class="field-hint">
-        El registro anterior quedará auditado como <strong>ANULADO</strong> en la hoja y se abrirá el producto con la cantidad precargada para ingresar el valor correcto.
+        El registro anterior quedará auditado como <strong>ANULADO</strong> en la hoja. Usa <strong>Anular y corregir</strong> para volver a digitar en este código, o <strong>Solo anular</strong> si te equivocaste de código.
       </p>
-      <div class="modal-actions">
+      <div class="modal-actions modal-actions--corregir">
         <button type="button" data-close-modal="modal-corregir" class="btn-modal-secondary">Cancelar</button>
+        <button type="button" id="btn-confirm-solo-anular" class="btn-modal-solo-anular" title="Anular sin reabrir ni precargar este código">Solo anular</button>
         <button type="button" id="btn-confirm-corregir" class="btn-modal-primary btn-modal-danger">Anular y corregir</button>
       </div>
     </div>
@@ -761,7 +764,7 @@
           📥 Exportar Excel (.xlsx)
         </button>
         <button type="button" id="btn-export-pdf" class="btn-report-export btn-report-pdf">
-          🖨 Exportar PDF / Imprimir
+          🖨 Imprimir / Guardar PDF
         </button>
         <button type="button" id="btn-export-csv" class="btn-report-export btn-report-csv">
           📄 Descargar CSV (Excel)
@@ -790,9 +793,6 @@
     </div>
   </div>
 
-  <!-- Contenedor oculto de respaldo para impresión A4 directa en PWA móvil si window.open se bloquea -->
-  <div id="print-report-root" class="print-report-root" aria-hidden="true"></div>
-
-  <script src="./app.js?v=11"></script>
+  <script src="./app.js?v=12"></script>
 </body>
 </html>

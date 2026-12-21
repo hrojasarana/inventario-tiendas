@@ -499,6 +499,43 @@ button:disabled {
   font-size: 14px;
 }
 
+.header-btn-sync {
+  width: 29px;
+  padding: 0;
+  font-size: 13px;
+}
+
+.header-btn-sync-label {
+  display: none;
+}
+
+@media (min-width: 900px) {
+  .header-btn-sync {
+    width: auto;
+    padding: 0 10px;
+    font-size: 11px;
+  }
+
+  .header-btn-sync-label {
+    display: inline;
+  }
+}
+
+.sync-refresh-icon {
+  display: inline-block;
+  font-size: 13.5px;
+  line-height: 1;
+}
+
+.header-btn-sync.is-syncing .sync-refresh-icon {
+  animation: syncSpin 0.85s linear infinite;
+}
+
+@keyframes syncSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 .sync-pill--syncing {
   background: rgba(255, 255, 255, 0.26);
   color: #FFFFFF;
@@ -2523,6 +2560,25 @@ button:disabled {
   transition: opacity 0.12s ease, transform 0.12s ease;
 }
 
+.history-btn-annul {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  color: #B91C1C;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.history-btn-annul:hover {
+  background: #FEE2E2;
+  border-color: rgba(220, 38, 38, 0.45);
+}
+
 .history-row.is-editable:hover .history-edit-icon {
   opacity: 1;
   transform: translateX(1px);
@@ -2844,6 +2900,32 @@ button:disabled {
   background: var(--danger);
 }
 
+.modal-actions--corregir {
+  flex-wrap: wrap;
+}
+
+.btn-modal-solo-anular {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: #FFFFFF;
+  border: 1px solid rgba(185, 28, 28, 0.35);
+  color: #B91C1C;
+  font-size: 12px;
+  font-weight: 750;
+  white-space: nowrap;
+  transition: background-color 0.12s ease;
+}
+
+.btn-modal-solo-anular:hover:not(:disabled) {
+  background: #FEF2F2;
+}
+
+.btn-modal-solo-anular:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
 /* Distinct Helper Block: "AYUDA · ÚLTIMOS 3 INVENTARIADOS" anchored at foot of catalog column */
 .recent-box {
   flex-shrink: 0;
@@ -2959,6 +3041,86 @@ button:disabled {
   font-size: 11px;
   line-height: 1.25;
   color: #475569;
+}
+
+.recent-thumb-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: #E2E8F0;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  position: relative;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+
+.recent-thumb-btn:hover:not(.is-placeholder) {
+  border-color: rgba(15, 23, 42, 0.32);
+}
+
+.recent-thumb-btn:active:not(.is-placeholder) {
+  transform: scale(0.95);
+}
+
+.recent-thumb-btn.is-placeholder {
+  background: #E8EDF3;
+  border: 1px dashed rgba(100, 116, 139, 0.32);
+  cursor: default;
+}
+
+.recent-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.recent-thumb-placeholder {
+  display: none;
+  font-size: 12px;
+  line-height: 1;
+  color: #94A3B8;
+  user-select: none;
+}
+
+.recent-thumb-btn.is-placeholder .recent-thumb-placeholder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (min-width: 900px) {
+  .recent-thumb-btn {
+    width: 36px;
+    height: 36px;
+  }
+}
+
+.recent-btn-annul {
+  flex-shrink: 0;
+  height: 23px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  border: 1px solid rgba(185, 28, 28, 0.28);
+  color: #B91C1C;
+  font-size: 10px;
+  font-weight: 700;
+  transition: background-color 0.12s ease;
+}
+
+.recent-btn-annul:hover {
+  background: #FEE2E2;
+}
+
+.recent-btn-annul:active {
+  transform: scale(0.97);
 }
 
 .recent-code-tag {
@@ -3222,31 +3384,4 @@ button:disabled {
   color: #92400E;
   border-color: #F59E0B;
   box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22);
-}
-
-.print-report-root {
-  display: none;
-}
-
-@media print {
-  @page {
-    size: A4 portrait;
-    margin: 11mm;
-  }
-
-  html, body {
-    height: auto !important;
-    overflow: visible !important;
-    background: #FFFFFF !important;
-    color: #0F172A !important;
-  }
-
-  body.is-printing-report > *:not(#print-report-root) {
-    display: none !important;
-  }
-
-  body.is-printing-report > #print-report-root {
-    display: block !important;
-    width: 100%;
-  }
 }
