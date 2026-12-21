@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=9">
 </head>
 <body>
 
@@ -181,15 +181,15 @@
 
         <div class="segmented-row no-select">
           <div id="filter-chips-bar" class="segmented-control" role="tablist">
-            <button type="button" data-filter="todos" class="filter-chip is-active truncate" title="Todos (F2)">
+            <button type="button" data-filter="todos" class="filter-chip is-active" title="Todos (F2)">
               <span class="filter-chip-text truncate">Todos (0)</span>
               <kbd class="kbd-hint">F2</kbd>
             </button>
-            <button type="button" data-filter="pendientes" class="filter-chip truncate" title="Pendientes (F8)">
+            <button type="button" data-filter="pendientes" class="filter-chip" title="Pendientes (F8)">
               <span class="filter-chip-text truncate">Pendientes (0)</span>
               <kbd class="kbd-hint">F8</kbd>
             </button>
-            <button type="button" data-filter="contados" class="filter-chip truncate" title="Ya contados (F9)">
+            <button type="button" data-filter="contados" class="filter-chip" title="Ya contados (F9)">
               <span class="filter-chip-text truncate">Ya contados (0)</span>
               <kbd class="kbd-hint">F9</kbd>
             </button>
@@ -618,8 +618,8 @@
     <div class="modal-dialog modal-dialog--wide">
       <div class="modal-header">
         <div style="min-width:0;">
-          <h2 class="modal-title">📊 Informe de Toma Física</h2>
-          <p id="informe-sub-bloque" class="modal-subtitle" style="color:var(--text-muted);font-weight:650;">Resumen de avance y exportación</p>
+          <h2 class="modal-title">📊 Informe Consolidado del Día</h2>
+          <p id="informe-sub-bloque" class="modal-subtitle" style="color:var(--text-muted);font-weight:650;">Consolidado por producto y exportación</p>
         </div>
         <button type="button" data-close-modal="modal-informe" class="btn-close-panel">×</button>
       </div>
@@ -713,6 +713,6 @@
   <!-- Contenedor oculto de respaldo para impresión A4 directa en PWA móvil si window.open se bloquea -->
   <div id="print-report-root" class="print-report-root" aria-hidden="true"></div>
 
-  <script src="./app.js"></script>
+  <script src="./app.js?v=9"></script>
 </body>
 </html>

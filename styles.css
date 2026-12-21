@@ -398,8 +398,9 @@ button:disabled {
 }
 
 .top-header-inner {
-  max-width: 1440px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -525,8 +526,9 @@ button:disabled {
 }
 
 .context-bar-inner {
-  max-width: 1440px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -626,50 +628,9 @@ button:disabled {
   min-width: 0;
 }
 
-/* Micro <kbd> hints: exclusivos de escritorio (>= 900px) */
+/* Micro <kbd> hints: ocultos en celular (< 900px), visibles en PC (>= 900px) */
 .kbd-hint {
-  display: none;
-}
-
-@media (min-width: 900px) {
-  .kbd-hint {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    padding: 1px 4.5px;
-    border-radius: 4px;
-    background: rgba(15, 23, 42, 0.065);
-    border: 1px solid rgba(15, 23, 42, 0.11);
-    color: var(--text-muted);
-    font-family: var(--font-sans);
-    font-size: 9.5px;
-    font-weight: 750;
-    line-height: 1.15;
-    letter-spacing: 0.01em;
-  }
-
-  .filter-chip.is-active .kbd-hint {
-    background: var(--accent-soft);
-    border-color: rgba(37, 99, 235, 0.22);
-    color: var(--accent-text);
-  }
-
-  .kbd-hint--search {
-    position: absolute;
-    right: 9px;
-    top: 50%;
-    transform: translateY(-50%);
-    pointer-events: none;
-  }
-
-  .search-input-wrap.has-value .kbd-hint--search {
-    right: 31px;
-  }
-
-  .search-input {
-    padding-right: 54px;
-  }
+  display: none !important;
 }
 
 .queue-inline-badge {
@@ -763,8 +724,8 @@ button:disabled {
   flex: 1;
   min-height: 0;
   width: 100%;
-  max-width: 1440px;
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -950,6 +911,11 @@ button:disabled {
   text-align: left;
 }
 
+.erp-table th.col-code-pc,
+.erp-table td.td-code-pc {
+  display: none;
+}
+
 .erp-table th.col-sist {
   width: 54px;
   text-align: right;
@@ -963,12 +929,12 @@ button:disabled {
 }
 
 .erp-table th.col-cont {
-  width: 104px;
+  width: 106px;
   text-align: right;
 }
 
 .erp-table th.col-cont-voice {
-  width: 126px;
+  width: 128px;
   text-align: right;
 }
 
@@ -1060,27 +1026,57 @@ button:disabled {
 .prod-meta {
   margin-top: 2px;
   font-size: 10.5px;
-  line-height: 1.2;
+  line-height: 1.22;
   color: var(--text-muted);
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
 }
 
-.prod-meta-code {
+.prod-code-mobile-wrap {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.prod-code-mobile {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #0F172A;
+}
+
+.prod-meta-brand {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 62%;
+  max-width: 34%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .prod-fam-inline {
   flex: 0 1 auto;
-  min-width: 34px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 9.5px;
   font-weight: 700;
   color: var(--familia-color);
   letter-spacing: 0.01em;
+}
+
+.prod-unit-inline {
+  flex-shrink: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.prod-sep {
+  flex-shrink: 0;
+  color: var(--text-faint);
 }
 
 .detail-fam-tag {
@@ -1088,13 +1084,10 @@ button:disabled {
   font-weight: 700;
 }
 
-@media (min-width: 900px) {
-  .prod-meta-code {
-    max-width: none;
-  }
-  .prod-fam-inline {
-    font-size: 10px;
-  }
+.recent-fam-tag {
+  color: var(--familia-color);
+  font-weight: 700;
+  font-size: 10px;
 }
 
 .micro-tag {
@@ -1340,6 +1333,8 @@ button:disabled {
   position: relative;
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
 }
 
 .search-input {
@@ -2266,27 +2261,93 @@ button:disabled {
 }
 
 /* ============================================================================
- * 9. DESKTOP SPLIT-SCREEN BREAKPOINT (>= 900px)
+ * 9. DESKTOP FULL-WIDTH & SPLIT-SCREEN BREAKPOINT (>= 900px)
  * ============================================================================ */
 
 @media (min-width: 900px) {
+  .top-header,
+  .context-bar,
+  .live-voice-bar,
+  .toast-bar {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
   .workspace-split {
     flex-direction: row;
     gap: 14px;
-    padding: 12px 16px;
-  }
-
-  /* Without selected product: comfortable centered main width */
-  .app-shell[data-has-selection="false"] .catalog-pane {
-    max-width: 1100px;
-    margin: 0 auto;
+    padding: 10px 16px;
     width: 100%;
+    max-width: none;
   }
 
-  /* With selected product: smooth 2-column split (~60% left / ~40% right) */
+  /* Full width across monitor without narrow max-width side gaps */
+  .app-shell[data-has-selection="false"] .catalog-pane {
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: none;
+    margin: 0;
+  }
+
+  /* With selected product: ~62%+ table / ~38% right panel (capped at 450px on wide monitors) */
   .app-shell[data-has-selection="true"] .catalog-pane {
-    flex: 0 0 60%;
-    max-width: 60%;
+    flex: 1 1 62%;
+    min-width: 0;
+    max-width: none;
+  }
+
+  /* Micro <kbd> badges (F1, F2, F8, F9) visible only on PC */
+  .kbd-hint {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 5px;
+    background: #E2E8F0;
+    border: 1px solid #CBD5E1;
+    box-shadow: 0 1px 0 rgba(15, 23, 42, 0.07);
+    color: #334155;
+    font-family: var(--font-sans);
+    font-size: 9.5px;
+    font-weight: 800;
+    line-height: 1;
+    letter-spacing: 0.02em;
+  }
+
+  .filter-chip.is-active .kbd-hint {
+    background: var(--accent-soft);
+    border-color: rgba(37, 99, 235, 0.28);
+    color: var(--accent-text);
+  }
+
+  [data-store-theme="t4"] .filter-chip.is-active .kbd-hint,
+  [data-store-theme="sup"][data-almacen="TIENDA_4_PERFILES"] .filter-chip.is-active .kbd-hint {
+    background: var(--accent-soft);
+    border-color: rgba(217, 119, 6, 0.32);
+    color: var(--accent-text);
+  }
+
+  .search-input-wrap .kbd-hint--search {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  .search-input-wrap.has-value .kbd-hint--search {
+    right: 32px;
+  }
+
+  .search-input-wrap .search-input {
+    padding-right: 44px;
+  }
+
+  .search-input-wrap.has-value .search-input {
+    padding-right: 64px;
   }
 
   /* Search & Voice bar sits cleanly above the table on PC */
@@ -2328,8 +2389,9 @@ button:disabled {
 
   .detail-panel {
     position: static;
-    flex: 1 1 40%;
-    max-width: calc(40% - 14px);
+    flex: 0 0 clamp(350px, 37%, 450px);
+    width: clamp(350px, 37%, 450px);
+    max-width: 450px;
     max-height: none;
     height: 100%;
     padding-top: 0;
@@ -2364,6 +2426,40 @@ button:disabled {
   .num-key {
     min-height: 48px;
     font-size: 21px;
+  }
+
+  /* Dedicated CÓDIGO column on PC (>= 900px) */
+  .erp-table th.col-code-pc {
+    display: table-cell;
+    width: 90px;
+    text-align: left;
+    padding-right: 6px;
+  }
+
+  .erp-table td.td-code-pc {
+    display: table-cell;
+    width: 90px;
+    padding-right: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #0F172A;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: left;
+  }
+
+  .prod-code-mobile-wrap {
+    display: none !important;
+  }
+
+  .prod-meta-brand {
+    max-width: 46%;
+  }
+
+  .prod-fam-inline {
+    font-size: 10.5px;
   }
 
   .erp-table td {

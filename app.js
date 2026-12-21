@@ -1,14 +1,15 @@
 /* ============================================================================
- * INVENTARIO IA — PWA RESPONSIVE DE ALTA DENSIDAD (v8)
+ * INVENTARIO IA — PWA RESPONSIVE DE ALTA DENSIDAD (v9)
  * Conectada a backend/Code.gs (Google Apps Script Web App)
  *
  * - POST con Content-Type: text/plain;charset=utf-8 y JSON.stringify(...)
  * - Offline-safe con styles.css puro (sin CDN externos)
- * - Responsive: Split-Screen 60/40 en PC (>= 900px) y Bottom Sheet 97dvh en móvil (< 900px)
- * - Teclado diferenciado: atajos F1/F2/F8/F9 + flechas tipo Excel en PC / keypad 123 alto relieve en móvil
+ * - Responsive: Full-Width + Split-Screen ~62/38 en PC (>= 900px) y Bottom Sheet 97dvh en móvil (< 900px)
+ * - Columna dedicada CÓDIGO en PC y código en negrita en micro-línea móvil + formatFamilia("(FAMILIA)")
+ * - Teclado diferenciado: captura global F1/F2/F8/F9 + flechas tipo Excel en PC / keypad 123 alto relieve en móvil
  * - Voz IA unificada: grabación mono 16 kbps (MediaRecorder) -> interpretar_audio (Gemini)
  * - Buscador ferretero estricto (AND -> N-1) + código+nombre + "cantidad + producto" + debounce 90ms
- * - Ya contados ordenado descendente por última toma (ts) + Nota opcional por producto + Informe del Día (XLSX/CSV/PDF)
+ * - Ya contados ordenado descendente por última toma (ts) + Nota opcional + Informe Consolidado_Dia (XLSX/CSV/PDF)
  * - IndexedDB separado: catalogo_cache vs acumulado_cache (cero reescrituras de ~1,700 ítems)
  * - Idempotencia estricta por client_tx_id en inv_ia_tx_queue
  * ============================================================================ */
@@ -463,6 +464,17 @@ function escapeHtml(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+/**
+ * Formatea siempre la familia entre paréntesis "(FAMILIA)" evitando duplicarlos si ya vienen incluidos.
+ * Devuelve "" cuando la familia está vacía.
+ */
+function formatFamilia(familia) {
+  const raw = String(familia === undefined || familia === null ? '' : familia).trim();
+  if (!raw) return '';
+  const limpia = raw.replace(/^\(+|\)+$/g, '').trim();
+  return limpia ? `(${limpia})` : '';
 }
 
 function getStoreMeta(almacen, rol) {
@@ -2316,24 +2328,26 @@ function updateFilterChipsDOM(counts) {
 
   document.querySelectorAll('#filter-chips-bar .filter-chip').forEach((btn) => {
     const mode = btn.getAttribute('data-filter');
-    const txtSpan = btn.querySelector('.filter-chip-text');
-    if (txtSpan) {
-      txtSpan.textContent = labels[mode] || mode;
-    } else {
-      btn.innerHTML = `<span class="filter-chip-text truncate">${escapeHtml(labels[mode] || mode)}</span><kbd class="kbd-hint">${kbds[mode] || ''}</kbd>`;
-    }
+    const labelTxt = labels[mode] || mode;
+    const kbdTxt = kbds[mode] || '';
+    btn.innerHTML = `<span class="filter-chip-text truncate">${escapeHtml(labelTxt)}</span>${kbdTxt ? `<kbd class="kbd-hint">${escapeHtml(kbdTxt)}</kbd>` : ''}`;
     btn.classList.toggle('is-active', mode === state.activeFilter);
   });
   updateQueueInlineBadge();
 }
 
 function setActiveCatalogFilter(nextFilter, options = {}) {
-  const { focusSearch = false, selectSearch = false } = options;
+  const { focusSearch = false, selectSearch = false, prepareArrowNav = false } = options;
   const changedTab = state.activeTab !== 'conteo';
   const changedFilter = state.activeFilter !== nextFilter;
 
+  if (state.searchDebounceTimer) {
+    clearTimeout(state.searchDebounceTimer);
+    state.searchDebounceTimer = null;
+  }
+
   state.activeFilter = nextFilter;
-  if (changedFilter || changedTab) {
+  if (changedFilter || changedTab || prepareArrowNav) {
     state.resultLimit = getBatchStepForCurrentView();
     state.pendingKbReset = true;
   }
@@ -2347,6 +2361,29 @@ function setActiveCatalogFilter(nextFilter, options = {}) {
   if (state.isDesktop) {
     if (focusSearch) {
       focusSearchInputOnDesktop(selectSearch);
+    } else if (prepareArrowNav) {
+      // Cerrar foco de cualquier input/select/botón para dejar listas las flechas ↑/↓ desde la fila 0 sin mouse
+      const activeEl = document.activeElement;
+      if (activeEl && activeEl !== document.body && typeof activeEl.blur === 'function') {
+        try { activeEl.blur(); } catch (_) {}
+      }
+      const container = document.getElementById('view-conteo');
+      const scrollBox = container ? container.querySelector('.catalog-table-scroll') : null;
+      if (scrollBox) {
+        scrollBox.scrollTop = 0;
+        try { scrollBox.focus({ preventScroll: true }); } catch (_) {}
+      }
+      if (state.lastRenderedResults.length > 0) {
+        state.activeSearchIndex = 0;
+        if (container) {
+          container.querySelectorAll('tr.erp-row.is-kb-active').forEach((tr) => tr.classList.remove('is-kb-active'));
+          const firstRow = container.querySelector('tr.erp-row[data-row-idx="0"]');
+          if (firstRow) {
+            firstRow.classList.add('is-kb-active');
+            firstRow.scrollIntoView({ block: 'nearest' });
+          }
+        }
+      }
     } else {
       const activeEl = document.activeElement;
       const searchEl = document.getElementById('search-input');
@@ -2524,7 +2561,9 @@ function buildRecentInventoriedHtml() {
       html += '<div class="recent-list">';
       recent.forEach((entry) => {
         const catItem = state.catalogoMap.get(entry.codigo);
-        const shortDesc = catItem ? shortenDesc(catItem.d, state.isDesktop ? 38 : 24) : 'Artículo';
+        const shortDesc = catItem ? shortenDesc(catItem.d, state.isDesktop ? 44 : 24) : 'Artículo';
+        const famRecentFmt = catItem ? formatFamilia(catItem.f) : '';
+        const famRecentHtml = famRecentFmt ? ` <span class="recent-fam-tag">${escapeHtml(famRecentFmt)}</span>` : '';
         const fechaTxt = formatFechaHoraHistorial(entry.fecha_hora, false) || '--:--';
         const qtySign = entry.cantidad >= 0 ? '+' : '';
         const qtyTxt = qtySign + formatQty(entry.cantidad);
@@ -2550,7 +2589,7 @@ function buildRecentInventoriedHtml() {
         html += `
           <div data-action="select-recent" data-code="${escapeHtml(entry.codigo)}" class="${rowCls}">
             <div class="recent-row-main truncate">
-              ${statusPrefix}<strong class="tabular-nums" style="color:var(--text-primary);">${escapeHtml(fechaTxt)}</strong> · <span style="color:var(--text-primary);font-weight:650;">${escapeHtml(shortDesc)}</span> <span class="tabular-nums">(${escapeHtml(entry.codigo)})</span> · <span class="${qtyCls}">${escapeHtml(qtyTxt)}</span> · ${escapeHtml(zonaTxt)} · ${escapeHtml(userTxt)}
+              ${statusPrefix}<strong class="tabular-nums" style="color:var(--text-primary);">${escapeHtml(fechaTxt)}</strong> · <span style="color:var(--text-primary);font-weight:650;">${escapeHtml(shortDesc)}</span> <strong class="tabular-nums" style="color:var(--text-primary);">${escapeHtml(entry.codigo)}</strong>${famRecentHtml} · <span class="${qtyCls}">${escapeHtml(qtyTxt)}</span> · ${escapeHtml(zonaTxt)} · ${escapeHtml(userTxt)}
             </div>
             ${corregirBtn}
           </div>`;
@@ -2564,17 +2603,21 @@ function buildRecentInventoriedHtml() {
 }
 
 function focusSearchInputOnDesktop(selectAll = false) {
-  if (!state.isDesktop) return;
-  if (getOpenModalElement()) return;
+  if (!state.isDesktop && !desktopMql.matches) return;
   if (state.isRecordingIA) return;
-  requestAnimationFrame(() => {
+  const applyFocus = () => {
     const searchEl = document.getElementById('search-input');
     if (!searchEl) return;
     searchEl.focus();
     if (selectAll && searchEl.value) {
-      try { searchEl.setSelectionRange(0, searchEl.value.length); } catch (_) {}
+      try {
+        searchEl.select();
+        searchEl.setSelectionRange(0, searchEl.value.length);
+      } catch (_) {}
     }
-  });
+  };
+  applyFocus();
+  requestAnimationFrame(applyFocus);
 }
 
 function focusPinnedQtyInputOnDesktop() {
@@ -2835,6 +2878,7 @@ function renderTable(options = {}) {
           <table class="erp-table">
             <thead>
               <tr>
+                <th class="col-code-pc">Código</th>
                 <th>Producto</th>
                 ${verStock ? `<th class="${isSupervisor ? 'col-sist-sup' : 'col-sist'}">Sist.</th>` : ''}
                 <th class="${hasVoiceQty ? 'col-cont-voice' : 'col-cont'}">Cont.</th>
@@ -2857,10 +2901,20 @@ function renderTable(options = {}) {
       if (isPinnedRow) rowCls += ' row-selected';
       if (idx === state.activeSearchIndex) rowCls += ' is-kb-active';
 
-      const microParts = [item.c, item.m, item.u].filter(Boolean).join(' · ');
-      const famHtml = item.f
-        ? `<span aria-hidden="true">·</span><span class="prod-fam-inline truncate" title="(${escapeHtml(item.f)})">(${escapeHtml(item.f)})</span>`
-        : '';
+      const famFmt = formatFamilia(item.f);
+      const metaSegments = [];
+      if (item.m) {
+        metaSegments.push(`<span class="prod-meta-brand" title="${escapeHtml(item.m)}">${escapeHtml(item.m)}</span>`);
+      }
+      if (famFmt) {
+        metaSegments.push(`<span class="prod-fam-inline" title="${escapeHtml(famFmt)}">${escapeHtml(famFmt)}</span>`);
+      }
+      if (item.u) {
+        metaSegments.push(`<span class="prod-unit-inline">${escapeHtml(item.u)}</span>`);
+      }
+      const metaTrailHtml = metaSegments.join('<span class="prod-sep" aria-hidden="true">·</span>');
+      const mobileCodePrefixHtml = `<span class="prod-code-mobile-wrap"><strong class="prod-code-mobile">${escapeHtml(item.c)}</strong>${metaTrailHtml ? '<span class="prod-sep" aria-hidden="true">·</span>' : ''}</span>`;
+
       const sistText = verStock ? formatStockSistema(item, isSupervisor) : '';
       const latestMeta = (hasConfirmed || pend) ? getLatestCountMetaForCode(item.c, pendingByCode) : null;
       const lastTimeMicro = (latestMeta && latestMeta.ts) ? formatUltimaTomaMicro(latestMeta.ts) : '';
@@ -2912,14 +2966,15 @@ function renderTable(options = {}) {
 
       html += `
               <tr data-action="select-row" data-code="${escapeHtml(item.c)}" data-row-idx="${idx}" class="${rowCls}">
+                <td class="td-code-pc" title="${escapeHtml(item.c)}">${escapeHtml(item.c)}</td>
                 <td>
                   <div class="prod-desc line-clamp-2">
                     ${isExactRow ? '<span class="exact-star">★</span>' : ''}${escapeHtml(item.d)}
                   </div>
                   <div class="prod-meta">
                     ${statusMicroBadge}
-                    <span class="prod-meta-code truncate tabular-nums">${escapeHtml(microParts)}</span>
-                    ${famHtml}
+                    ${mobileCodePrefixHtml}
+                    ${metaTrailHtml}
                     ${item.a === 0 ? '<span class="micro-tag micro-tag-inact">INACT</span>' : ''}
                     ${item.st === 0 ? '<span class="micro-tag micro-tag-maestro">M</span>' : ''}
                     ${priceTagHtml}
@@ -3017,7 +3072,8 @@ function renderReconteoList() {
       ? entry.ubicaciones_ronda1.join(', ')
       : 'Sin ubicación R1';
 
-    const famRecHtml = item.f ? ` · <span class="prod-fam-inline">(${escapeHtml(item.f)})</span>` : '';
+    const famRecFmt = formatFamilia(item.f);
+    const famRecHtml = famRecFmt ? ` · <span class="prod-fam-inline">${escapeHtml(famRecFmt)}</span>` : '';
     html += `
       <button
         type="button"
@@ -3026,7 +3082,7 @@ function renderReconteoList() {
       >
         <div style="min-width:0;flex:1;">
           <div class="prod-desc line-clamp-2">${escapeHtml(item.d)}</div>
-          <div class="prod-meta truncate">${escapeHtml(item.c)} · ${escapeHtml(item.u)}${famRecHtml} · <span style="color:var(--danger-text);font-weight:700;">📍 ${escapeHtml(ubics)}</span></div>
+          <div class="prod-meta truncate"><strong class="prod-code-mobile">${escapeHtml(item.c)}</strong>${famRecHtml} · ${escapeHtml(item.u)} · <span style="color:var(--danger-text);font-weight:700;">📍 ${escapeHtml(ubics)}</span></div>
         </div>
         <span class="reconteo-badge">R2 →</span>
       </button>`;
@@ -3341,10 +3397,11 @@ function renderPinnedPanel(options = {}) {
   document.getElementById('pinned-desc').textContent = item.d;
 
   const metaEl = document.getElementById('pinned-meta');
-  if (item.m && item.f) {
-    metaEl.innerHTML = `${escapeHtml(item.m)} · <span class="detail-fam-tag">(${escapeHtml(item.f)})</span>`;
-  } else if (item.f) {
-    metaEl.innerHTML = `<span class="detail-fam-tag">(${escapeHtml(item.f)})</span>`;
+  const famPinnedFmt = formatFamilia(item.f);
+  if (item.m && famPinnedFmt) {
+    metaEl.innerHTML = `${escapeHtml(item.m)} · <span class="detail-fam-tag">${escapeHtml(famPinnedFmt)}</span>`;
+  } else if (famPinnedFmt) {
+    metaEl.innerHTML = `<span class="detail-fam-tag">${escapeHtml(famPinnedFmt)}</span>`;
   } else {
     metaEl.textContent = item.m || '';
   }
@@ -4670,20 +4727,18 @@ function buildClientCsvFromReportData(report) {
   const k = report.kpis || {};
   const canSeeStock = report.ver_stock === true;
   const resumen = Array.isArray(report.resumen_productos) ? report.resumen_productos : [];
-  const detalle = Array.isArray(report.detalle_tomas) ? report.detalle_tomas : [];
   const lines = [];
   const push = (arr) => lines.push(arr.map(escapeCsvCellClient).join(','));
 
-  push(['INFORME DE INVENTARIO FÍSICO', k.almacen_nombre || k.almacen || '']);
+  push(['CONSOLIDADO DE INVENTARIO FÍSICO', k.almacen_nombre || k.almacen || '']);
   push(['Bloque', k.id_bloque || '', 'Fecha / Período', k.fecha_reporte || '', 'Alcance', k.alcance_nombre || k.alcance || '']);
   push(['Generado por', k.generado_por || '', 'Generado en', k.generado_en || '']);
-  push(['Inicio', k.hora_inicio || '', 'Última toma', k.hora_fin || '', 'Duración', k.duracion_texto || '', 'Productos', k.productos_contados || 0, 'Tomas', k.total_tomas || 0, 'Unidades', k.unidades_totales || 0, 'Anulados', k.anulados_periodo || 0]);
+  push(['Inicio', k.hora_inicio || '', 'Última toma', k.hora_fin || '', 'Duración', k.duracion_texto || '', 'Productos', k.productos_contados || 0, 'Total tomas', k.total_tomas || 0, 'Unidades', k.unidades_totales || 0, 'Anulados', k.anulados_periodo || 0]);
   push(['Participantes', (k.participantes || []).map((p) => `${p.etiqueta} (${p.tomas}t)`).join(' | ') || 'Sin registros']);
   lines.push('');
 
-  push(['=== 1. RESUMEN POR PRODUCTO ===']);
   push(canSeeStock
-    ? ['Codigo', 'Descripcion', 'Marca', 'Familia', 'Unidad', 'Total_Fisico', 'Stock_Sistema', 'Diferencia', 'Tomas', 'Condiciones', 'Zonas', 'Primera_Hora', 'Ultima_Hora', 'Usuarios', 'Notas']
+    ? ['Codigo', 'Descripcion', 'Marca', 'Familia', 'Unidad', 'Total_Fisico', 'Sist.', 'Diferencia', 'Tomas', 'Condiciones', 'Zonas', 'Primera_Hora', 'Ultima_Hora', 'Usuarios', 'Notas']
     : ['Codigo', 'Descripcion', 'Marca', 'Familia', 'Unidad', 'Total_Fisico', 'Tomas', 'Condiciones', 'Zonas', 'Primera_Hora', 'Ultima_Hora', 'Usuarios', 'Notas']);
 
   resumen.forEach((p) => {
@@ -4692,13 +4747,6 @@ function buildClientCsvFromReportData(report) {
     } else {
       push([p.codigo, p.descripcion, p.marca, p.familia, p.unidad, p.total_fisico, p.tomas, p.condiciones, p.zonas, p.primera_hora, p.ultima_hora, p.usuarios, p.notas]);
     }
-  });
-
-  lines.push('');
-  push(['=== 2. DETALLE CRONOLÓGICO DE TOMAS ===']);
-  push(['Fecha_Hora', 'Almacen', 'Codigo', 'Descripcion', 'Familia', 'Unidad', 'Cantidad', 'Formula', 'Condicion', 'Zona', 'Usuario', 'Alias_Equipo', 'ID_Equipo', 'Tipo', 'Estado', 'Nota']);
-  detalle.forEach((d) => {
-    push([d.fecha_hora, d.almacen, d.codigo, d.descripcion, d.familia, d.unidad, d.cantidad, d.formula, d.condicion, d.zona, d.usuario, d.device_alias, d.device_id, d.tipo, d.estado, d.nota]);
   });
 
   return lines.join('\r\n');
@@ -4797,7 +4845,6 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
   const k = report.kpis || {};
   const canSeeStock = report.ver_stock === true;
   const resumen = Array.isArray(report.resumen_productos) ? report.resumen_productos : [];
-  const detalle = Array.isArray(report.detalle_tomas) ? report.detalle_tomas : [];
   const parts = Array.isArray(k.participantes) ? k.participantes : [];
 
   const css = `
@@ -4812,16 +4859,14 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
     .rpt-kpi-val { font-size: 12px; font-weight: 800; color: #0F172A; font-variant-numeric: tabular-nums; }
     .rpt-parts { border: 1px solid #E2E8F0; border-radius: 6px; padding: 5px 8px; margin-bottom: 12px; font-size: 10px; color: #334155; background: #FFFFFF; }
     .rpt-sec-title { margin: 12px 0 5px; font-size: 11.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.03em; color: #0F172A; }
-    .rpt-tbl { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 9.5px; font-variant-numeric: tabular-nums; }
+    .rpt-tbl { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 9.5px; font-variant-numeric: tabular-nums; }
     .rpt-tbl th { background: #1E293B; color: #FFFFFF; font-weight: 700; text-align: left; padding: 4.5px 6px; border: 1px solid #1E293B; }
     .rpt-tbl td { padding: 4px 6px; border: 1px solid #CBD5E1; vertical-align: top; }
     .rpt-tbl tr:nth-child(even) td { background: #F8FAFC; }
     .rpt-num { text-align: right; font-weight: 700; white-space: nowrap; }
     .rpt-fam { color: #0369A1; font-weight: 700; }
-    .rpt-anul td { background: #FEF2F2 !important; color: #991B1B; text-decoration: line-through; }
-    .rpt-anul td.no-strike { text-decoration: none; font-weight: 800; }
     .rpt-note { color: #475569; font-style: italic; }
-    .rpt-signs { margin-top: 28px; display: grid; grid-template-columns: 1fr 1fr; gap: 36px; page-break-inside: avoid; }
+    .rpt-signs { margin-top: 32px; display: grid; grid-template-columns: 1fr 1fr; gap: 36px; page-break-inside: avoid; }
     .rpt-sign-box { padding-top: 28px; text-align: center; }
     .rpt-sign-line { border-top: 1px solid #334155; padding-top: 5px; font-size: 10.5px; font-weight: 700; color: #0F172A; }
     .rpt-sign-sub { font-size: 9.5px; color: #64748B; margin-top: 2px; }
@@ -4841,16 +4886,20 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
 
   let rowsResHtml = '';
   if (resumen.length === 0) {
-    const colSpanRes = canSeeStock ? 11 : 9;
+    const colSpanRes = canSeeStock ? 12 : 10;
     rowsResHtml = `<tr><td colspan="${colSpanRes}" style="text-align:center;color:#64748B;padding:10px;">Sin productos inventariados en el filtro seleccionado.</td></tr>`;
   } else {
     resumen.forEach((p) => {
+      const famFmt = formatFamilia(p.familia);
       const marcaFam = [
         p.marca ? escapeHtml(p.marca) : '',
-        p.familia ? `<span class="rpt-fam">(${escapeHtml(p.familia)})</span>` : ''
+        famFmt ? `<span class="rpt-fam">${escapeHtml(famFmt)}</span>` : ''
       ].filter(Boolean).join(' · ');
       const difVal = Number(p.diferencia) || 0;
       const difTxt = (difVal > 0 ? '+' : '') + formatQty(difVal);
+      const horasTxt = (p.primera_hora && p.ultima_hora && p.primera_hora !== p.ultima_hora)
+        ? `${p.primera_hora}–${p.ultima_hora}`
+        : (p.ultima_hora || p.primera_hora || '—');
 
       rowsResHtml += `
         <tr>
@@ -4863,31 +4912,9 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
           <td class="rpt-num">${p.tomas}</td>
           <td>${escapeHtml(p.condiciones)}</td>
           <td>${escapeHtml(p.zonas)}</td>
-          <td>${escapeHtml(p.ultima_hora)}</td>
+          <td>${escapeHtml(horasTxt)}</td>
+          <td>${escapeHtml(p.usuarios || '')}</td>
           <td class="rpt-note">${escapeHtml(p.notas || '')}</td>
-        </tr>`;
-    });
-  }
-
-  let rowsDetHtml = '';
-  if (detalle.length === 0) {
-    rowsDetHtml = '<tr><td colspan="9" style="text-align:center;color:#64748B;padding:10px;">Sin registros en el período seleccionado.</td></tr>';
-  } else {
-    detalle.forEach((d) => {
-      const isAnulado = d.estado === 'ANULADO';
-      const userEq = d.device_alias ? `${d.usuario} [${d.device_alias}]` : (d.device_id ? `${d.usuario} [${d.device_id}]` : d.usuario);
-      const cantTxt = formatQty(d.cantidad) + (d.formula ? ` (${d.formula})` : '');
-      rowsDetHtml += `
-        <tr class="${isAnulado ? 'rpt-anul' : ''}">
-          <td>${escapeHtml(d.fecha_hora)}</td>
-          <td><strong>${escapeHtml(d.codigo)}</strong></td>
-          <td>${escapeHtml(d.descripcion)} ${d.familia ? `<span class="rpt-fam">(${escapeHtml(d.familia)})</span>` : ''}</td>
-          <td class="rpt-num">${escapeHtml(cantTxt)} ${escapeHtml(d.unidad || '')}</td>
-          <td>${escapeHtml(d.condicion)}</td>
-          <td>${escapeHtml(d.zona)}</td>
-          <td>${escapeHtml(userEq)}</td>
-          <td class="no-strike">${escapeHtml(d.estado)}</td>
-          <td class="rpt-note">${escapeHtml(d.nota || '')}</td>
         </tr>`;
     });
   }
@@ -4901,7 +4928,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
       </div>` : ''}
       <header class="rpt-head">
         <div>
-          <h1 class="rpt-title">ACTA / INFORME DE TOMA FÍSICA DE INVENTARIO</h1>
+          <h1 class="rpt-title">ACTA / INFORME CONSOLIDADO DE TOMA FÍSICA DE INVENTARIO</h1>
           <p class="rpt-sub">${escapeHtml(k.almacen_nombre || k.almacen || '')} &nbsp;·&nbsp; Bloque: ${escapeHtml(k.id_bloque || '')} &nbsp;·&nbsp; Alcance: ${escapeHtml(k.alcance_nombre || '')}</p>
         </div>
         <div class="rpt-meta-right">
@@ -4924,42 +4951,25 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
         <strong>Participantes y Equipos (${parts.length}):</strong> ${partHtml}
       </div>
 
-      <h2 class="rpt-sec-title">1. Resumen Consolidado por Producto (${resumen.length})</h2>
+      <h2 class="rpt-sec-title">Consolidado por Producto (${resumen.length})</h2>
       <table class="rpt-tbl">
         <thead>
           <tr>
             <th style="width:58px;">Código</th>
             <th>Descripción</th>
-            <th style="width:115px;">Marca · (Familia)</th>
-            <th style="width:36px;">Und</th>
-            <th style="width:56px;text-align:right;">Físico</th>
-            ${canSeeStock ? '<th style="width:52px;text-align:right;">Sist.</th><th style="width:52px;text-align:right;">Dif.</th>' : ''}
-            <th style="width:38px;text-align:right;">Tom.</th>
-            <th style="width:74px;">Condición</th>
-            <th style="width:76px;">Zonas</th>
-            <th style="width:52px;">Última</th>
-            <th style="width:95px;">Notas</th>
+            <th style="width:110px;">Marca · (Familia)</th>
+            <th style="width:34px;">Und</th>
+            <th style="width:54px;text-align:right;">Físico</th>
+            ${canSeeStock ? '<th style="width:50px;text-align:right;">Sist.</th><th style="width:50px;text-align:right;">Dif.</th>' : ''}
+            <th style="width:36px;text-align:right;">Tom.</th>
+            <th style="width:70px;">Condición</th>
+            <th style="width:72px;">Zonas</th>
+            <th style="width:62px;">Horario</th>
+            <th style="width:72px;">Usuarios</th>
+            <th style="width:88px;">Notas</th>
           </tr>
         </thead>
         <tbody>${rowsResHtml}</tbody>
-      </table>
-
-      <h2 class="rpt-sec-title">2. Detalle Cronológico de Tomas (${detalle.length})</h2>
-      <table class="rpt-tbl">
-        <thead>
-          <tr>
-            <th style="width:98px;">Fecha y Hora</th>
-            <th style="width:56px;">Código</th>
-            <th>Descripción · (Familia)</th>
-            <th style="width:82px;text-align:right;">Cantidad</th>
-            <th style="width:62px;">Cond.</th>
-            <th style="width:72px;">Zona</th>
-            <th style="width:105px;">Usuario [Equipo]</th>
-            <th style="width:56px;">Estado</th>
-            <th style="width:95px;">Nota</th>
-          </tr>
-        </thead>
-        <tbody>${rowsDetHtml}</tbody>
       </table>
 
       <footer class="rpt-signs">
@@ -5179,34 +5189,55 @@ function bindEvents() {
     desktopMql.addListener(onMediaChange);
   }
 
-  // --- Teclado global en PC: F1/F2/F8/F9 + Esc + navegación tipo Excel con ArrowDown/ArrowUp + Enter ---
-  document.addEventListener('keydown', (e) => {
-    // En escritorio (PC >= 900px), interceptar SIEMPRE F1 para bloquear la ayuda nativa del navegador
-    if (state.isDesktop && e.key === 'F1') {
-      e.preventDefault();
-      if (state.session && !getOpenModalElement()) {
-        if (state.activeTab !== 'conteo') switchTab('conteo');
-        focusSearchInputOnDesktop(true);
-      }
-      return;
-    }
+  // --- Captura global (fase capture = true) en PC (>= 900px) para teclas de función F1, F2, F8 y F9 ---
+  window.addEventListener('keydown', (e) => {
+    const isDesktopNow = state.isDesktop || desktopMql.matches;
+    if (!isDesktopNow) return;
 
-    // Atajos de pestañas en escritorio (PC >= 900px): F2 (Todos + foco buscar), F8 (Pendientes), F9 (Ya contados)
-    if (state.isDesktop && state.session && !e.ctrlKey && !e.altKey && !e.metaKey) {
-      if (e.key === 'F2' || e.key === 'F8' || e.key === 'F9') {
-        e.preventDefault();
-        if (getOpenModalElement()) return;
-        if (e.key === 'F2') {
-          setActiveCatalogFilter('todos', { focusSearch: true, selectSearch: true });
-        } else if (e.key === 'F8') {
-          setActiveCatalogFilter('pendientes', { focusSearch: false });
-        } else if (e.key === 'F9') {
-          setActiveCatalogFilter('contados', { focusSearch: false });
-        }
+    const key = e.key || '';
+    const code = e.code || '';
+    const isF1 = key === 'F1' || code === 'F1';
+    const isF2 = key === 'F2' || code === 'F2';
+    const isF8 = key === 'F8' || code === 'F8';
+    const isF9 = key === 'F9' || code === 'F9';
+
+    if (!isF1 && !isF2 && !isF8 && !isF9) return;
+
+    // Interceptar SIEMPRE antes que el navegador o cualquier input para evitar ayuda nativa en F1
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (!state.session) return;
+
+    // Cerrar modales no críticos si hubiera alguno abierto (respetando solo confirmación de anulación)
+    const openModalEl = getOpenModalElement();
+    if (openModalEl) {
+      if (openModalEl.id === 'modal-corregir' || state.informe.exporting) {
         return;
       }
+      openModalEl.classList.add('hidden');
     }
 
+    if (isF1) {
+      if (state.activeTab !== 'conteo') switchTab('conteo');
+      focusSearchInputOnDesktop(true);
+      return;
+    }
+    if (isF2) {
+      setActiveCatalogFilter('todos', { focusSearch: true, selectSearch: true });
+      return;
+    }
+    if (isF8) {
+      setActiveCatalogFilter('pendientes', { prepareArrowNav: true });
+      return;
+    }
+    if (isF9) {
+      setActiveCatalogFilter('contados', { prepareArrowNav: true });
+    }
+  }, true);
+
+  // --- Teclado global en PC: Esc + navegación tipo Excel con ArrowDown/ArrowUp + Enter ---
+  document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       const openModalEl = getOpenModalElement();
       if (openModalEl) {
@@ -5413,7 +5444,8 @@ function bindEvents() {
     if (nextFilter === state.activeFilter) return;
     setActiveCatalogFilter(nextFilter, {
       focusSearch: nextFilter === 'todos',
-      selectSearch: false
+      selectSearch: false,
+      prepareArrowNav: nextFilter !== 'todos'
     });
   });
 
