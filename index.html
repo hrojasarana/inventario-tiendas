@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=9">
+  <link rel="stylesheet" href="./styles.css?v=10">
 </head>
 <body>
 
@@ -298,8 +298,29 @@
             </div>
           </div>
 
-          <p id="pinned-desc" class="detail-desc line-clamp-2"></p>
-          <p id="pinned-meta" class="detail-meta truncate"></p>
+          <div class="detail-product-row">
+            <button
+              type="button"
+              id="btn-pinned-thumb"
+              class="detail-thumb-btn hidden"
+              title="Ver foto ampliada"
+              aria-label="Ver foto ampliada del producto"
+            >
+              <img
+                id="pinned-thumb-img"
+                class="detail-thumb-img"
+                alt=""
+                width="46"
+                height="46"
+                loading="lazy"
+                decoding="async"
+              >
+            </button>
+            <div class="detail-product-text">
+              <p id="pinned-desc" class="detail-desc line-clamp-2"></p>
+              <p id="pinned-meta" class="detail-meta truncate"></p>
+            </div>
+          </div>
         </div>
 
         <!-- Cuerpo desplazable: Captura rápida + Teclado 123 opcional/móvil + Historial log_producto -->
@@ -713,6 +734,6 @@
   <!-- Contenedor oculto de respaldo para impresión A4 directa en PWA móvil si window.open se bloquea -->
   <div id="print-report-root" class="print-report-root" aria-hidden="true"></div>
 
-  <script src="./app.js?v=9"></script>
+  <script src="./app.js?v=10"></script>
 </body>
 </html>

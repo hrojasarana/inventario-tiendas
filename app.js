@@ -1,11 +1,12 @@
 /* ============================================================================
- * INVENTARIO IA — PWA RESPONSIVE DE ALTA DENSIDAD (v9)
+ * INVENTARIO IA — PWA RESPONSIVE DE ALTA DENSIDAD (v10)
  * Conectada a backend/Code.gs (Google Apps Script Web App)
  *
  * - POST con Content-Type: text/plain;charset=utf-8 y JSON.stringify(...)
  * - Offline-safe con styles.css puro (sin CDN externos)
  * - Responsive: Full-Width + Split-Screen ~62/38 en PC (>= 900px) y Bottom Sheet 97dvh en móvil (< 900px)
- * - Columna dedicada CÓDIGO en PC y código en negrita en micro-línea móvil + formatFamilia("(FAMILIA)")
+ * - Columna dedicada CÓDIGO en PC, código enmarcado en celular, miniatura ligera en panel y bloque AYUDA · ÚLTIMOS 3
+ * - Caché en memoria log_producto (Stale-While-Revalidate + requestSeq) + ScriptCache en backend
  * - Teclado diferenciado: captura global F1/F2/F8/F9 + flechas tipo Excel en PC / keypad 123 alto relieve en móvil
  * - Voz IA unificada: grabación mono 16 kbps (MediaRecorder) -> interpretar_audio (Gemini)
  * - Buscador ferretero estricto (AND -> N-1) + código+nombre + "cantidad + producto" + debounce 90ms
@@ -24,6 +25,7 @@ const CONFIG = {
   PHOTO_QUALITY: 0.72,
   TOAST_MS: 4000,
   RESUMEN_INTERVAL_MS: 60000,
+  LOG_SWR_MS: 25000,
   SEARCH_DEBOUNCE_MS: 90,
   KB_LOG_DEBOUNCE_MS: 180,
   SEARCH_BATCH_SIZE: 150,
@@ -93,6 +95,7 @@ const state = {
   activeSearchIndex: -1,
   pendingKbReset: false,
   lastRenderedResults: [],
+  lastQueryTopExact: false,
 
   // Cantidad detectada por voz Todo-en-Uno o escrita como "15 fierro 1/2"
   voicePending: null, // { quantity, calculo, condicion, audioTexto, fromTypedSearch? }
@@ -111,6 +114,11 @@ const state = {
   keypadOpen: !desktopMql.matches,
   keypadUserToggled: false,
   pinned: null, // { item, ronda, ubicacionesRonda1, condicion, expr: '', nota: '', notaOpen: false, decWarning: '', audioTexto: '', logData: null, logLoading: false }
+
+  // Caché en memoria log_producto (Stale-While-Revalidate + descarte secuencial, v10)
+  logCache: new Map(), // clave: "id_bloque|almacen|codigo" -> { data, fetchedAt, t, n }
+  logRequestSeq: 0,
+  modalLogRequestSeq: 0,
 
   // Estado del modal Informe del Día (v8)
   informe: {
@@ -475,6 +483,41 @@ function formatFamilia(familia) {
   if (!raw) return '';
   const limpia = raw.replace(/^\(+|\)+$/g, '').trim();
   return limpia ? `(${limpia})` : '';
+}
+
+/**
+ * Obtiene una URL ligera de miniatura de Google Drive (por defecto sz=w160 en lugar de sz=w1000).
+ * - Si empieza con "data:" (foto recién tomada pendiente de subir), la devuelve tal cual.
+ * - Si es URL o ID de Google Drive (thumbnail?id=...&sz=w1000, /file/d/<ID>/ o ?id=<ID>), devuelve thumbnail sz=w<size>.
+ * - Si es otra URL válida, la devuelve tal cual.
+ */
+function getDriveThumbUrl(urlOrId, size = 160) {
+  const raw = String(urlOrId === undefined || urlOrId === null ? '' : urlOrId).trim();
+  if (!raw) return '';
+  if (raw.startsWith('data:')) return raw;
+
+  const safeSize = Math.max(40, Math.round(Number(size) || 160));
+
+  if (/drive\.google\.com|docs\.google\.com/i.test(raw)) {
+    const mFile = raw.match(/\/(?:file\/)?d\/([A-Za-z0-9_-]{10,})/);
+    if (mFile && mFile[1]) {
+      return `https://drive.google.com/thumbnail?id=${mFile[1]}&sz=w${safeSize}`;
+    }
+    const mQuery = raw.match(/[?&]id=([A-Za-z0-9_-]{10,})/);
+    if (mQuery && mQuery[1]) {
+      return `https://drive.google.com/thumbnail?id=${mQuery[1]}&sz=w${safeSize}`;
+    }
+  }
+
+  if (/^[A-Za-z0-9_-]{20,}$/.test(raw)) {
+    return `https://drive.google.com/thumbnail?id=${raw}&sz=w${safeSize}`;
+  }
+
+  if (/^(?:https?:\/\/|blob:)/i.test(raw)) {
+    return raw;
+  }
+
+  return '';
 }
 
 function getStoreMeta(almacen, rol) {
@@ -1644,11 +1687,12 @@ async function processTxQueue(manualRetry = false) {
 
         const totalSrv = res.total !== undefined ? Number(res.total) : Number(res.acumulado);
         const stillPendingForCode = state.txQueue.some((other) => other.codigo === tx.codigo);
+        let tomasReal = 1;
 
         if (Number.isFinite(totalSrv)) {
           const prevServer = state.acumuladoMap[tx.codigo];
           const tomasSrv = Number(res.tomas);
-          const tomasReal = (Number.isFinite(tomasSrv) && tomasSrv > 0)
+          tomasReal = (Number.isFinite(tomasSrv) && tomasSrv > 0)
             ? Math.round(tomasSrv)
             : (prevServer ? prevServer.n : 1);
           const candidateTs = String(res.fecha_hora || payloadTx.fecha_hora || '').trim();
@@ -1668,12 +1712,20 @@ async function processTxQueue(manualRetry = false) {
           await fetchResumenBloque(true);
         }
 
-        if (state.pinned && state.pinned.item.c === tx.codigo) {
-          renderPinnedHistory();
-          fetchLogProducto(tx.codigo, 'pinned');
-        }
+        // Actualizar o invalidar state.logCache de ese código tras confirmar en servidor
+        applyConfirmedTxToLogCache(payloadTx, res, totalSrv, tomasReal);
 
-        renderTable();
+        if (state.pinned && state.pinned.item.c === tx.codigo) {
+          const updatedEntry = getLogCacheEntry(tx.codigo);
+          if (updatedEntry && updatedEntry.data) {
+            state.pinned.logData = updatedEntry.data;
+            state.pinned.logLoading = false;
+            renderPinnedHistory();
+          } else {
+            renderPinnedHistory();
+            fetchLogProducto(tx.codigo, 'pinned', { force: true });
+          }
+        }
       } catch (err) {
         hadError = true;
         errorMsg = err && err.message ? err.message : String(err);
@@ -1684,9 +1736,12 @@ async function processTxQueue(manualRetry = false) {
         if (state.pinned && state.pinned.item.c === tx.codigo) {
           renderPinnedHistory();
         }
-        renderTable();
         break;
       }
+    }
+
+    if (acumuladoChanged || hadError) {
+      renderTable({ preserveScroll: true });
     }
 
     if (!hadError) {
@@ -1767,6 +1822,14 @@ async function fetchResumenBloque(silent = true) {
         state.ultimosBloque = res.ultimos;
       }
       await persistAcumuladoCache();
+      // Si el producto abierto en el panel/modal cambió en resumen_bloque (ej. toma de otro compañero), revalidar silenciosamente
+      if (state.pinned) {
+        const pinnedCod = state.pinned.item.c;
+        const cachedPinned = getLogCacheEntry(pinnedCod);
+        if (cachedPinned && shouldRevalidateLogCache(pinnedCod, cachedPinned)) {
+          fetchLogProducto(pinnedCod, 'pinned', { force: true });
+        }
+      }
       if (state.activeTab === 'conteo') {
         renderTable();
       } else {
@@ -1807,29 +1870,240 @@ function startResumenPolling() {
 }
 
 /* ============================================================================
- * 7. HISTORIAL COLABORATIVO POR PRODUCTO (log_producto)
+ * 7. HISTORIAL COLABORATIVO POR PRODUCTO (log_producto — Caché SWR + requestSeq)
  * ============================================================================ */
 
-async function fetchLogProducto(codigo, target = 'pinned') {
+function getLogCacheKey(codigo) {
+  if (!state.session || !codigo) return '';
+  const idBloque = state.session.bloque_activo
+    ? String(state.session.bloque_activo.id_bloque || '').trim()
+    : '';
+  const almacen = String(state.session.almacen || '').trim().toUpperCase();
+  return `${idBloque}|${almacen}|${String(codigo).trim()}`;
+}
+
+function getLogCacheEntry(codigo) {
+  const key = getLogCacheKey(codigo);
+  return key ? (state.logCache.get(key) || null) : null;
+}
+
+function setLogCacheEntry(codigo, logData, customFetchedAt = Date.now(), expectedKey = '') {
+  const key = expectedKey || getLogCacheKey(codigo);
+  if (!key || !logData || typeof logData !== 'object') return;
+  state.logCache.set(key, {
+    data: logData,
+    fetchedAt: customFetchedAt,
+    t: roundNum(Number(logData.total) || 0, 4),
+    n: Number(logData.tomas) || 0
+  });
+}
+
+function invalidateLogCacheForCode(codigo, deleteCompletely = false) {
+  const key = getLogCacheKey(codigo);
+  if (!key) return;
+  if (deleteCompletely) {
+    state.logCache.delete(key);
+    return;
+  }
+  const existing = state.logCache.get(key);
+  if (existing) {
+    existing.fetchedAt = 0;
+  }
+}
+
+function shouldRevalidateLogCache(codigo, cached) {
+  if (!cached || !cached.data) return true;
+  const ageMs = Date.now() - (Number(cached.fetchedAt) || 0);
+  if (ageMs > CONFIG.LOG_SWR_MS) return true;
+
+  const srv = state.acumuladoMap[codigo];
+  const srvT = srv ? roundNum(Number(srv.t) || 0, 4) : 0;
+  const srvN = srv ? (Number(srv.n) || 0) : 0;
+  const cachedT = roundNum(Number(cached.data.total) || 0, 4);
+  const cachedN = Number(cached.data.tomas) || 0;
+
+  return srvT !== cachedT || srvN !== cachedN;
+}
+
+function applyConfirmedTxToLogCache(payloadTx, res, totalSrv, tomasReal) {
+  if (!payloadTx || !payloadTx.codigo) return;
+  const cod = payloadTx.codigo;
+  if ((Number(payloadTx.ronda) || 1) >= 2 || (res && res.duplicado_evitado) || !Number.isFinite(totalSrv)) {
+    invalidateLogCacheForCode(cod, true);
+    return;
+  }
+
+  const totalSrvRound = roundNum(totalSrv, 4);
+  const qtyRound = roundNum(Number(payloadTx.cantidad) || 0, 4);
+  const txIdStr = String(payloadTx.client_tx_id || payloadTx.uuid || '').trim();
+  const uuidStr = String((res && res.uuid) || payloadTx.uuid || '').trim();
+
+  const buildItemObj = (expectedTomas) => ({
+    uuid: uuidStr,
+    fecha_hora: (res && res.fecha_hora) || payloadTx.fecha_hora || nowPeruString(),
+    usuario: state.session ? (state.session.usuario || '') : '',
+    almacen: payloadTx.almacen || (state.session ? state.session.almacen : ''),
+    cantidad: qtyRound,
+    calculo: payloadTx.formula || '',
+    formula: payloadTx.formula || '',
+    zona: payloadTx.zona || '',
+    condicion: payloadTx.condicion || 'BUENO',
+    tipo: (res && res.tipo) || (expectedTomas > 1 ? 'ADICIONAL' : 'BASE'),
+    ronda: Number(payloadTx.ronda) || 1,
+    device_alias: payloadTx.device_alias || '',
+    device_id: payloadTx.device_id || '',
+    device_info: payloadTx.device_info || '',
+    client_tx_id: txIdStr,
+    nota: payloadTx.nota || '',
+    foto_url: ''
+  });
+
+  const cached = getLogCacheEntry(cod);
+  if (cached && cached.data && Array.isArray(cached.data.items)) {
+    const filteredPrev = cached.data.items.filter((it) => {
+      const itUid = String(it.uuid || '').trim();
+      const itTx = String(it.client_tx_id || '').trim();
+      if (uuidStr && itUid && itUid === uuidStr) return false;
+      if (txIdStr && itTx && itTx === txIdStr) return false;
+      return true;
+    });
+    const prevSum = filteredPrev.reduce((acc, it) => roundNum(acc + (Number(it.cantidad) || 0), 4), 0);
+    const expectedT = roundNum(prevSum + qtyRound, 4);
+    const expectedN = filteredPrev.length + 1;
+
+    if (expectedT === totalSrvRound && expectedN === tomasReal) {
+      const nextData = {
+        ...cached.data,
+        total: expectedT,
+        tomas: expectedN,
+        items: [buildItemObj(expectedN), ...filteredPrev]
+      };
+      setLogCacheEntry(cod, nextData, Date.now());
+    } else {
+      invalidateLogCacheForCode(cod, true);
+    }
+    return;
+  }
+
+  // Si es la primera toma absoluta del producto en el bloque, pre-poblar caché para apertura en 0ms
+  if (!cached && tomasReal === 1 && qtyRound === totalSrvRound) {
+    const idBloque = state.session && state.session.bloque_activo ? state.session.bloque_activo.id_bloque : '';
+    setLogCacheEntry(cod, {
+      ok: true,
+      id_bloque: idBloque,
+      codigo: cod,
+      total: totalSrvRound,
+      tomas: 1,
+      items: [buildItemObj(1)]
+    }, Date.now());
+  }
+}
+
+function removeAnnulledUuidFromLogCache(codigo, uuid) {
+  if (!codigo || !uuid) return;
+  const uidClean = String(uuid).trim();
+  const cached = getLogCacheEntry(codigo);
+  if (cached && cached.data && Array.isArray(cached.data.items)) {
+    const remaining = cached.data.items.filter((x) => String(x.uuid || '').trim() !== uidClean);
+    const newTotal = remaining.reduce((acc, x) => roundNum(acc + (Number(x.cantidad) || 0), 4), 0);
+    const updatedData = {
+      ...cached.data,
+      items: remaining,
+      total: newTotal,
+      tomas: remaining.length
+    };
+    // fetchedAt = 0 permite pintar la lista corregida al instante y revalidar en segundo plano
+    setLogCacheEntry(codigo, updatedData, 0);
+
+    if (remaining.length > 0) {
+      const top = remaining[0];
+      const topTs = String(top.fecha_hora || '').trim();
+      state.acumuladoMap[codigo] = {
+        t: newTotal,
+        n: remaining.length,
+        u: String(top.usuario || '').trim(),
+        z: String(top.zona || '').trim(),
+        ts: topTs,
+        tsMs: parsePeruTimestampMs(topTs)
+      };
+    } else {
+      delete state.acumuladoMap[codigo];
+    }
+  } else {
+    invalidateLogCacheForCode(codigo, true);
+  }
+}
+
+function syncAcumuladoFromLogResponse(codigo, res) {
+  if (!codigo || !res || typeof res !== 'object') return;
+  const resT = roundNum(Number(res.total) || 0, 4);
+  const resN = Number(res.tomas) || 0;
+  const prev = state.acumuladoMap[codigo];
+  const prevT = prev ? roundNum(Number(prev.t) || 0, 4) : 0;
+  const prevN = prev ? (Number(prev.n) || 0) : 0;
+
+  if (resN > 0) {
+    const top = Array.isArray(res.items) && res.items[0] ? res.items[0] : null;
+    const tsStr = top && top.fecha_hora ? String(top.fecha_hora).trim() : (prev ? prev.ts : '');
+    state.acumuladoMap[codigo] = {
+      t: resT,
+      n: resN,
+      u: top && top.usuario ? String(top.usuario).trim() : (prev ? prev.u : ''),
+      z: top && top.zona ? String(top.zona).trim() : (prev ? prev.z : ''),
+      ts: tsStr,
+      tsMs: parsePeruTimestampMs(tsStr)
+    };
+  } else if (prev) {
+    delete state.acumuladoMap[codigo];
+  }
+
+  if (prevT !== resT || prevN !== resN) {
+    if (state.activeTab === 'conteo') renderTable({ preserveScroll: true });
+    else renderFilterChips();
+    persistAcumuladoCache();
+  }
+}
+
+async function fetchLogProducto(codigo, target = 'pinned', options = {}) {
   if (!state.session || !codigo) return;
+  const { force = false } = options;
+
+  const reqCacheKey = getLogCacheKey(codigo);
+  const cached = reqCacheKey ? state.logCache.get(reqCacheKey) : null;
+  const hasCachedData = Boolean(cached && cached.data);
 
   if (target === 'modal') {
     const item = state.catalogoMap.get(codigo);
     state.modalLogCodigo = codigo;
     document.getElementById('modal-log-title').textContent = item ? `${item.c} · ${item.d}` : codigo;
-    document.getElementById('modal-log-subtitle').textContent = 'Cargando tomas...';
-    document.getElementById('modal-log-body').innerHTML = '<div class="history-empty">Consultando servidor...</div>';
+    if (hasCachedData) {
+      renderLogModalContent(cached.data);
+    } else {
+      document.getElementById('modal-log-subtitle').textContent = 'Cargando tomas...';
+      document.getElementById('modal-log-body').innerHTML = '<div class="history-empty">Consultando servidor...</div>';
+    }
     openModal('modal-log-producto');
   } else if (state.pinned && state.pinned.item.c === codigo) {
-    state.pinned.logLoading = true;
-    renderPinnedHistory();
+    if (hasCachedData) {
+      state.pinned.logData = cached.data;
+      state.pinned.logLoading = false;
+      renderPinnedHistory();
+    } else if (!state.pinned.logData) {
+      state.pinned.logLoading = true;
+      renderPinnedHistory();
+    }
+  }
+
+  // Stale-While-Revalidate: si ya está en caché, <= 25s y t/n coinciden con resumen_bloque, no consultar red
+  if (hasCachedData && !force && !shouldRevalidateLogCache(codigo, cached)) {
+    return;
   }
 
   if (!navigator.onLine) {
     if (target === 'pinned' && state.pinned && state.pinned.item.c === codigo) {
       state.pinned.logLoading = false;
       renderPinnedHistory();
-    } else if (target === 'modal') {
+    } else if (target === 'modal' && !hasCachedData) {
       const local = state.acumuladoMap[codigo];
       document.getElementById('modal-log-subtitle').textContent = local
         ? `Confirmado local: ${formatQty(local.t)} (${local.n} ${local.n === 1 ? 'toma' : 'tomas'})`
@@ -1839,26 +2113,40 @@ async function fetchLogProducto(codigo, target = 'pinned') {
     return;
   }
 
+  const reqSeq = target === 'modal'
+    ? (++state.modalLogRequestSeq)
+    : (++state.logRequestSeq);
+
   try {
     const idBloque = state.session.bloque_activo ? state.session.bloque_activo.id_bloque : '';
     const res = await callGasApi('log_producto', { codigo, id_bloque: idBloque });
 
+    if (reqCacheKey && reqCacheKey === getLogCacheKey(codigo)) {
+      setLogCacheEntry(codigo, res, Date.now(), reqCacheKey);
+      syncAcumuladoFromLogResponse(codigo, res);
+    }
+
+    // Descartar respuestas lentas de productos anteriores al desplazarse rápido con ArrowDown / ArrowUp
     if (target === 'pinned') {
-      if (!state.pinned || state.pinned.item.c !== codigo) return;
+      if (reqSeq !== state.logRequestSeq || !state.pinned || state.pinned.item.c !== codigo) return;
       state.pinned.logLoading = false;
       state.pinned.logData = res;
       renderPinnedHistory();
     } else if (target === 'modal') {
-      if (state.modalLogCodigo !== codigo) return;
+      if (reqSeq !== state.modalLogRequestSeq || state.modalLogCodigo !== codigo) return;
       renderLogModalContent(res);
     }
   } catch (err) {
-    if (target === 'pinned' && state.pinned && state.pinned.item.c === codigo) {
+    if (target === 'pinned') {
+      if (reqSeq !== state.logRequestSeq || !state.pinned || state.pinned.item.c !== codigo) return;
       state.pinned.logLoading = false;
       renderPinnedHistory();
     } else if (target === 'modal') {
-      document.getElementById('modal-log-subtitle').textContent = 'Error al consultar';
-      document.getElementById('modal-log-body').innerHTML = `<div class="history-empty" style="color:var(--danger-text);">${escapeHtml(err.message)}</div>`;
+      if (reqSeq !== state.modalLogRequestSeq || state.modalLogCodigo !== codigo) return;
+      if (!hasCachedData) {
+        document.getElementById('modal-log-subtitle').textContent = 'Error al consultar';
+        document.getElementById('modal-log-body').innerHTML = `<div class="history-empty" style="color:var(--danger-text);">${escapeHtml(err.message)}</div>`;
+      }
     }
   }
 }
@@ -2217,6 +2505,8 @@ async function authenticateWithPin(pin, almacenOpcional = null) {
     state.colaReconteo = Array.isArray(data.cola_reconteo) ? data.cola_reconteo : [];
     state.acumuladoMap = normalizeServerMap(data.acumulado_tienda || {});
     state.ultimosBloque = [];
+    state.logCache.clear();
+    state.logRequestSeq++;
     indexCatalog(Array.isArray(data.catalogo) ? data.catalogo : []);
 
     await Promise.all([persistCatalogCache(), persistAcumuladoCache()]);
@@ -2543,14 +2833,11 @@ function buildRecentInventoriedHtml() {
   const recent = getRecentInventoriedItems(3);
   const collapsedCls = state.recentCollapsed ? ' is-collapsed' : '';
   const chev = state.recentCollapsed ? '▸' : '▾';
-  const titleLabel = recent.length > 0
-    ? `Últimos ${recent.length} inventariados`
-    : 'Últimos 3 inventariados';
 
   let html = `
-    <section class="recent-box${collapsedCls}" aria-label="Últimos inventariados">
+    <section class="recent-box${collapsedCls}" aria-label="Ayuda: Últimos 3 inventariados">
       <button type="button" data-action="toggle-recent-box" class="recent-box-header no-select">
-        <span class="recent-box-title">${escapeHtml(titleLabel)}</span>
+        <span class="recent-box-title"><span class="recent-help-badge">AYUDA</span><span class="recent-title-dot" aria-hidden="true">·</span><span>ÚLTIMOS 3 INVENTARIADOS</span></span>
         <span class="recent-box-chevron">${chev}</span>
       </button>`;
 
@@ -2589,7 +2876,7 @@ function buildRecentInventoriedHtml() {
         html += `
           <div data-action="select-recent" data-code="${escapeHtml(entry.codigo)}" class="${rowCls}">
             <div class="recent-row-main truncate">
-              ${statusPrefix}<strong class="tabular-nums" style="color:var(--text-primary);">${escapeHtml(fechaTxt)}</strong> · <span style="color:var(--text-primary);font-weight:650;">${escapeHtml(shortDesc)}</span> <strong class="tabular-nums" style="color:var(--text-primary);">${escapeHtml(entry.codigo)}</strong>${famRecentHtml} · <span class="${qtyCls}">${escapeHtml(qtyTxt)}</span> · ${escapeHtml(zonaTxt)} · ${escapeHtml(userTxt)}
+              ${statusPrefix}<strong class="tabular-nums" style="color:#0F172A;">${escapeHtml(fechaTxt)}</strong> · <span style="color:#0F172A;font-weight:650;">${escapeHtml(shortDesc)}</span> <span class="recent-code-tag">${escapeHtml(entry.codigo)}</span>${famRecentHtml} · <span class="${qtyCls}">${escapeHtml(qtyTxt)}</span> · ${escapeHtml(zonaTxt)} · ${escapeHtml(userTxt)}
             </div>
             ${corregirBtn}
           </div>`;
@@ -2691,6 +2978,12 @@ function navigateTableByKeyboard(delta) {
   const keepQtyFocus = document.activeElement === qtyInput;
 
   if (!state.pinned || state.pinned.item.c !== targetItem.c) {
+    state.logRequestSeq++;
+    if (state.kbLogDebounceTimer) {
+      clearTimeout(state.kbLogDebounceTimer);
+      state.kbLogDebounceTimer = null;
+    }
+
     const vp = state.voicePending;
     let expr = '';
     if (vp && vp.calculo && evaluarExpresionSegura(vp.calculo) !== null) {
@@ -2703,6 +2996,9 @@ function navigateTableByKeyboard(delta) {
       state.keypadOpen = !state.isDesktop;
     }
 
+    const cachedLog = getLogCacheEntry(targetItem.c);
+    const hasCachedLog = Boolean(cachedLog && cachedLog.data);
+
     state.pinned = {
       item: targetItem,
       ronda: 1,
@@ -2713,19 +3009,20 @@ function navigateTableByKeyboard(delta) {
       notaOpen: false,
       decWarning: '',
       audioTexto: (vp && vp.audioTexto) ? vp.audioTexto : '',
-      logData: null,
-      logLoading: true
+      logData: hasCachedLog ? cachedLog.data : null,
+      logLoading: !hasCachedLog
     };
 
     renderPinnedPanel({ syncInputVal: true, focusOnSelect: keepQtyFocus });
 
-    if (state.kbLogDebounceTimer) clearTimeout(state.kbLogDebounceTimer);
-    state.kbLogDebounceTimer = setTimeout(() => {
-      state.kbLogDebounceTimer = null;
-      if (state.pinned && state.pinned.item.c === targetItem.c) {
-        fetchLogProducto(targetItem.c, 'pinned');
-      }
-    }, CONFIG.KB_LOG_DEBOUNCE_MS);
+    if (!hasCachedLog || shouldRevalidateLogCache(targetItem.c, cachedLog)) {
+      state.kbLogDebounceTimer = setTimeout(() => {
+        state.kbLogDebounceTimer = null;
+        if (state.pinned && state.pinned.item.c === targetItem.c) {
+          fetchLogProducto(targetItem.c, 'pinned');
+        }
+      }, CONFIG.KB_LOG_DEBOUNCE_MS);
+    }
   } else if (keepQtyFocus) {
     focusPinnedQtyInputOnDesktop();
   }
@@ -2793,6 +3090,7 @@ function renderTable(options = {}) {
   const res = queryCatalogView();
 
   state.lastRenderedResults = res.results;
+  state.lastQueryTopExact = Boolean(res.topExact);
   if (state.pendingKbReset) {
     state.activeSearchIndex = res.results.length > 0 ? 0 : -1;
     state.pendingKbReset = false;
@@ -2913,7 +3211,7 @@ function renderTable(options = {}) {
         metaSegments.push(`<span class="prod-unit-inline">${escapeHtml(item.u)}</span>`);
       }
       const metaTrailHtml = metaSegments.join('<span class="prod-sep" aria-hidden="true">·</span>');
-      const mobileCodePrefixHtml = `<span class="prod-code-mobile-wrap"><strong class="prod-code-mobile">${escapeHtml(item.c)}</strong>${metaTrailHtml ? '<span class="prod-sep" aria-hidden="true">·</span>' : ''}</span>`;
+      const mobileCodePrefixHtml = `<span class="prod-code-mobile-wrap"><span class="prod-code-mobile">${escapeHtml(item.c)}</span></span>`;
 
       const sistText = verStock ? formatStockSistema(item, isSupervisor) : '';
       const latestMeta = (hasConfirmed || pend) ? getLatestCountMetaForCode(item.c, pendingByCode) : null;
@@ -3073,7 +3371,7 @@ function renderReconteoList() {
       : 'Sin ubicación R1';
 
     const famRecFmt = formatFamilia(item.f);
-    const famRecHtml = famRecFmt ? ` · <span class="prod-fam-inline">${escapeHtml(famRecFmt)}</span>` : '';
+    const famRecHtml = famRecFmt ? ` <span class="prod-fam-inline">${escapeHtml(famRecFmt)}</span>` : '';
     html += `
       <button
         type="button"
@@ -3082,7 +3380,7 @@ function renderReconteoList() {
       >
         <div style="min-width:0;flex:1;">
           <div class="prod-desc line-clamp-2">${escapeHtml(item.d)}</div>
-          <div class="prod-meta truncate"><strong class="prod-code-mobile">${escapeHtml(item.c)}</strong>${famRecHtml} · ${escapeHtml(item.u)} · <span style="color:var(--danger-text);font-weight:700;">📍 ${escapeHtml(ubics)}</span></div>
+          <div class="prod-meta truncate"><span class="prod-code-mobile">${escapeHtml(item.c)}</span>${famRecHtml} · ${escapeHtml(item.u)} · <span style="color:var(--danger-text);font-weight:700;">📍 ${escapeHtml(ubics)}</span></div>
         </div>
         <span class="reconteo-badge">R2 →</span>
       </button>`;
@@ -3298,6 +3596,7 @@ function pinProduct(item, options = {}) {
     clearTimeout(state.kbLogDebounceTimer);
     state.kbLogDebounceTimer = null;
   }
+  state.logRequestSeq++;
 
   let expr = '';
   if (initialFormula && evaluarExpresionSegura(initialFormula) !== null) {
@@ -3311,6 +3610,9 @@ function pinProduct(item, options = {}) {
   }
 
   const cleanNota = String(initialNota || '').trim();
+  const cachedLog = getLogCacheEntry(item.c);
+  const hasCachedLog = Boolean(cachedLog && cachedLog.data);
+
   state.pinned = {
     item,
     ronda,
@@ -3321,8 +3623,8 @@ function pinProduct(item, options = {}) {
     notaOpen: Boolean(cleanNota),
     decWarning: '',
     audioTexto,
-    logData: null,
-    logLoading: true
+    logData: hasCachedLog ? cachedLog.data : null,
+    logLoading: !hasCachedLog
   };
 
   if (state.activeTab !== 'conteo') {
@@ -3349,6 +3651,7 @@ function unpinProduct(options = {}) {
     clearTimeout(state.kbLogDebounceTimer);
     state.kbLogDebounceTimer = null;
   }
+  state.logRequestSeq++;
   if (!state.pinned) return;
   state.pinned = null;
   renderPinnedPanel();
@@ -3423,6 +3726,30 @@ function renderPinnedPanel(options = {}) {
   } else {
     photoBtn.textContent = '📷 Foto';
     photoBtn.className = 'icon-pill-btn';
+  }
+
+  // Miniatura ligera (sz=w160) exclusiva en el panel de captura (nunca en la tabla principal)
+  const thumbBtn = document.getElementById('btn-pinned-thumb');
+  const thumbImg = document.getElementById('pinned-thumb-img');
+  if (thumbBtn && thumbImg) {
+    const thumbUrl = (item.ft === 1 && item.uf) ? getDriveThumbUrl(item.uf, 160) : '';
+    const failedSrc = thumbImg.getAttribute('data-failed-src') || '';
+    if (thumbUrl && thumbUrl !== failedSrc) {
+      const prevKey = thumbImg.getAttribute('data-src-key') || '';
+      if (prevKey !== thumbUrl) {
+        thumbImg.classList.remove('is-loaded');
+        thumbImg.setAttribute('data-src-key', thumbUrl);
+        thumbImg.src = thumbUrl;
+      }
+      thumbBtn.classList.remove('hidden');
+    } else {
+      thumbBtn.classList.add('hidden');
+      if (!thumbUrl) {
+        thumbImg.classList.remove('is-loaded');
+        thumbImg.setAttribute('data-src-key', '');
+        thumbImg.removeAttribute('src');
+      }
+    }
   }
 
   document.getElementById('btn-pinned-price').classList.toggle('hidden', !isSupervisor);
@@ -3554,6 +3881,7 @@ function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, f
 
   state.txQueue.push(record);
   saveTxQueue();
+  invalidateLogCacheForCode(item.c, ronda >= 2);
 
   if (ronda >= 2) {
     state.colaReconteo = state.colaReconteo.filter((r) => r.codigo !== item.c);
@@ -3630,10 +3958,12 @@ async function undoLastSavedCount() {
     state.txFailed = Boolean(withErr);
     state.lastTxError = withErr ? withErr.lastError : '';
     saveTxQueue();
+    invalidateLogCacheForCode(undo.codigo, false);
   } else {
     try {
       await callGasApi('anular_conteo', { uuid: undo.uuid });
       state.ultimosBloque = state.ultimosBloque.filter((u) => String(u.uuid || '').trim() !== undo.uuid);
+      removeAnnulledUuidFromLogCache(undo.codigo, undo.uuid);
       await fetchResumenBloque(true);
     } catch (err) {
       playBeep('error');
@@ -3643,8 +3973,12 @@ async function undoLastSavedCount() {
   }
 
   if (state.pinned && state.pinned.item.c === undo.codigo) {
+    const cachedAfterUndo = getLogCacheEntry(undo.codigo);
+    if (cachedAfterUndo && cachedAfterUndo.data) {
+      state.pinned.logData = cachedAfterUndo.data;
+    }
     renderPinnedHistory();
-    fetchLogProducto(undo.codigo, 'pinned');
+    fetchLogProducto(undo.codigo, 'pinned', { force: true });
   }
   renderTable();
   playBeep('stop');
@@ -4011,13 +4345,13 @@ function applyVoiceCommand(cmd) {
     if (state.activeTab !== 'conteo') switchTab('conteo');
     else renderTable();
 
-    const res = queryCatalogView();
+    const topItem = state.lastRenderedResults[0] || null;
     const shouldAutoPin =
-      (res.results.length === 1 && res.topExact) ||
-      (Boolean(codItem) && codMatchesName && cantidad !== null && res.results[0] && res.results[0].c === codItem.c);
+      (state.lastRenderedResults.length === 1 && state.lastQueryTopExact) ||
+      (Boolean(codItem) && codMatchesName && cantidad !== null && topItem && topItem.c === codItem.c);
 
-    if (shouldAutoPin && res.results[0]) {
-      pinProduct(res.results[0], {
+    if (shouldAutoPin && topItem) {
+      pinProduct(topItem, {
         ronda: 1,
         initialQty: cantidad,
         initialFormula: calculo || '',
@@ -4207,7 +4541,8 @@ function openPhotoViewerModal(codigo) {
   if (!item) return;
   state.modalFotoCodigo = codigo;
   document.getElementById('modal-foto-title').textContent = `${item.c} · ${item.d}`;
-  document.getElementById('modal-foto-img').src = item.uf || '';
+  const fullUrl = item.uf ? (getDriveThumbUrl(item.uf, 1000) || item.uf) : '';
+  document.getElementById('modal-foto-img').src = fullUrl;
   openModal('modal-foto');
 }
 
@@ -4335,6 +4670,7 @@ function startEditCountEntry(entry) {
       state.lastSavedForUndo = null;
     }
     saveTxQueue();
+    invalidateLogCacheForCode(item.c, false);
     closeModal('modal-log-producto');
 
     preloadEntryIntoPinnedForm(item, localTx);
@@ -4457,17 +4793,23 @@ async function confirmCorregirSheetEntry() {
   try {
     await callGasApi('anular_conteo', { uuid: entry.uuid });
 
-    // Éxito confirmado: actualizar caché local, cerrar modal, precargar datos y refrescar servidor
+    // Éxito confirmado: actualizar caché local (logCache + acumuladoMap), cerrar modal, precargar datos y refrescar servidor
     state.ultimosBloque = state.ultimosBloque.filter((u) => String(u.uuid || '').trim() !== entry.uuid);
-    if (state.pinned && state.pinned.item.c === entry.codigo && state.pinned.logData && Array.isArray(state.pinned.logData.items)) {
-      const remainingItems = state.pinned.logData.items.filter((x) => String(x.uuid || '').trim() !== entry.uuid);
-      const newTotal = remainingItems.reduce((acc, x) => roundNum(acc + (Number(x.cantidad) || 0), 4), 0);
-      state.pinned.logData = {
-        ...state.pinned.logData,
-        items: remainingItems,
-        total: newTotal,
-        tomas: remainingItems.length
-      };
+    removeAnnulledUuidFromLogCache(entry.codigo, entry.uuid);
+    if (state.pinned && state.pinned.item.c === entry.codigo) {
+      const updatedCached = getLogCacheEntry(entry.codigo);
+      if (updatedCached && updatedCached.data) {
+        state.pinned.logData = updatedCached.data;
+      } else if (state.pinned.logData && Array.isArray(state.pinned.logData.items)) {
+        const remainingItems = state.pinned.logData.items.filter((x) => String(x.uuid || '').trim() !== entry.uuid);
+        const newTotal = remainingItems.reduce((acc, x) => roundNum(acc + (Number(x.cantidad) || 0), 4), 0);
+        state.pinned.logData = {
+          ...state.pinned.logData,
+          items: remainingItems,
+          total: newTotal,
+          tomas: remainingItems.length
+        };
+      }
     }
 
     closeModal('modal-corregir');
@@ -4489,9 +4831,9 @@ async function confirmCorregirSheetEntry() {
 
     preloadEntryIntoPinnedForm(item, entry);
 
-    // Actualizar resumen_bloque y log_producto reales desde el servidor
+    // Actualizar resumen_bloque y log_producto reales desde el servidor en segundo plano
     fetchResumenBloque(true);
-    fetchLogProducto(item.c, 'pinned');
+    fetchLogProducto(item.c, 'pinned', { force: true });
 
     playBeep('stop');
     showToast(`↩ Toma anterior anulada (${item.c}). Ingresa la cantidad correcta y pulsa Enter.`);
@@ -5089,6 +5431,9 @@ function logout() {
   if (state.resumenTimer) clearInterval(state.resumenTimer);
   state.session = null;
   state.pinned = null;
+  state.logCache.clear();
+  state.logRequestSeq++;
+  state.modalLogRequestSeq++;
   clearSearchState();
   localStorage.removeItem(STORAGE_KEYS.SESSION);
 
@@ -5744,6 +6089,26 @@ function bindEvents() {
     if (item.ft === 1 && item.uf) openPhotoViewerModal(item.c);
     else triggerCamera({ mode: 'catalog', codigo: item.c, reemplazar: false });
   });
+
+  const pinnedThumbBtn = document.getElementById('btn-pinned-thumb');
+  const pinnedThumbImg = document.getElementById('pinned-thumb-img');
+  if (pinnedThumbBtn && pinnedThumbImg) {
+    pinnedThumbImg.addEventListener('load', () => {
+      pinnedThumbImg.classList.add('is-loaded');
+    });
+    pinnedThumbImg.addEventListener('error', () => {
+      const failedKey = pinnedThumbImg.getAttribute('data-src-key') || '';
+      if (failedKey) pinnedThumbImg.setAttribute('data-failed-src', failedKey);
+      pinnedThumbImg.classList.remove('is-loaded');
+      pinnedThumbImg.removeAttribute('src');
+      pinnedThumbBtn.classList.add('hidden');
+    });
+    pinnedThumbBtn.addEventListener('click', () => {
+      if (!state.pinned) return;
+      const item = state.pinned.item;
+      if (item.ft === 1 && item.uf) openPhotoViewerModal(item.c);
+    });
+  }
 
   document.getElementById('btn-pinned-price').addEventListener('click', () => {
     if (state.pinned) openSuggestPriceModal(state.pinned.item.c);
