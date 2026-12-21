@@ -26,8 +26,8 @@ const CONFIG = {
   // URL vacía por defecto para repositorio público; se pide 1 vez y se guarda en localStorage
   API_URL: '',
   DEFAULT_ZONAS: ['Mostrador', 'Patio', 'Altillo', 'Exhibición'],
-  PHOTO_MAX_SIDE: 1024,
-  PHOTO_QUALITY: 0.72,
+  PHOTO_MAX_SIDE: 800,
+  PHOTO_QUALITY: 0.82,
   TOAST_MS: 4000,
   RESUMEN_INTERVAL_MS: 60000,
   LOG_SWR_MS: 25000,
@@ -128,8 +128,9 @@ const state = {
   logRequestSeq: 0,
   modalLogRequestSeq: 0,
 
-  // Estado del modal Informe del Día (v8)
+  // Estado del modal Informe del Día (v13: 3 informes)
   informe: {
+    tipo: 'consolidado', // 'compacto' | 'consolidado' | 'catalogo'
     periodo: 'FECHA', // 'FECHA' | 'BLOQUE_COMPLETO'
     fecha: '',
     alcance: 'TIENDA', // 'TIENDA' | 'MI_TURNO'
@@ -2662,7 +2663,9 @@ function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
   const aliasPart = it.device_alias ? ` [${it.device_alias}]` : '';
   const zonaPart = it.zona || it.ubicacion || 'Sin zona';
   const condPart = (it.condicion || 'BUENO').toUpperCase();
-  const condCls = condPart === 'BUENO' ? 'history-cond-text' : 'history-cond-text history-cond-text--warn';
+  const condCls = condPart === 'BUENO'
+    ? 'history-cond-text'
+    : (condPart === 'VENCIDO' ? 'cond-badge-vencido' : 'history-cond-text history-cond-text--warn');
   const notaTxt = String(it.nota || '').trim();
   const precioHist = it.precio_tienda !== undefined && Number(it.precio_tienda) > 0
     ? Number(it.precio_tienda)
@@ -4342,11 +4345,22 @@ function renderPinnedPanel(options = {}) {
 
   document.querySelectorAll('#pinned-condiciones [data-cond]').forEach((btn) => {
     const val = btn.getAttribute('data-cond');
-    btn.className = 'tonal-chip';
+    btn.className = 'tonal-chip' + (val === 'VENCIDO' ? ' tonal-chip--vencido' : '');
     if (val === condicion) {
-      btn.classList.add(val === 'BUENO' ? 'is-active-ok' : 'is-active-warn');
+      btn.classList.add(
+        val === 'BUENO'
+          ? 'is-active-ok'
+          : (val === 'VENCIDO' ? 'is-active-vencido' : 'is-active-warn')
+      );
     }
   });
+
+  const notaInputEl = document.getElementById('pinned-nota-input');
+  if (notaInputEl) {
+    notaInputEl.placeholder = condicion === 'VENCIDO'
+      ? 'Opcional: lote o fecha de vencimiento (ej. Vence 09/2026)'
+      : 'Observación opcional (ej. falta tapa, en esquina...)';
+  }
 
   const qtyInput = document.getElementById('pinned-qty-input');
   if (syncInputVal || qtyInput.value !== expr) {
@@ -5050,21 +5064,22 @@ function compressImageFile(file) {
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        let { width, height } = img;
-        const maxSide = CONFIG.PHOTO_MAX_SIDE;
-        if (width > maxSide || height > maxSide) {
-          if (width >= height) {
-            height = Math.round((height * maxSide) / width);
-            width = maxSide;
-          } else {
-            width = Math.round((width * maxSide) / height);
-            height = maxSide;
-          }
-        }
+        const size = CONFIG.PHOTO_MAX_SIDE; // 800 x 800 cuadrado 1:1
+        const srcW = img.naturalWidth || img.width;
+        const srcH = img.naturalHeight || img.height;
+        const scale = Math.min(size / srcW, size / srcH);
+        const drawW = Math.round(srcW * scale);
+        const drawH = Math.round(srcH * scale);
+        const offsetX = Math.round((size - drawW) / 2);
+        const offsetY = Math.round((size - drawH) / 2);
+
         const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, size, size);
+        ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
         resolve(canvas.toDataURL('image/jpeg', CONFIG.PHOTO_QUALITY));
       };
       img.onerror = () => reject(new Error('No se pudo decodificar la imagen.'));
@@ -5307,12 +5322,99 @@ function preloadEntryIntoPinnedForm(item, entryData) {
   });
 }
 
-/**
- * Flujo unificado de edición / corrección tanto desde "Historial de tomas" como desde "Últimos 3":
- * - Si está pendiente en inv_ia_tx_queue: se retira localmente sin llamar al servidor y se precarga.
- * - Si está confirmada en Sheet: valida permiso, abre #modal-corregir con fecha/hora, zona,
- *   condición y cantidad anterior, y al confirmar ejecuta anular_conteo.
- */
+/* ============================================================================
+ * 12.A. MODAL EDITAR / RECLASIFICAR / DIVIDIR / SOLO ANULAR (v13)
+ * ============================================================================ */
+
+function getCorregirConditionClass(cond) {
+  if (cond === 'BUENO') return 'is-active-ok';
+  if (cond === 'VENCIDO') return 'is-active-vencido';
+  return 'is-active-warn';
+}
+
+function setCondChipGroupValue(containerId, condVal) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  const target = String(condVal || 'BUENO').trim().toUpperCase();
+  container.querySelectorAll('[data-cond]').forEach((btn) => {
+    const v = btn.getAttribute('data-cond');
+    btn.className = 'tonal-chip' + (v === 'VENCIDO' ? ' tonal-chip--vencido' : '');
+    if (v === target) btn.classList.add(getCorregirConditionClass(v));
+  });
+}
+
+function getCondChipGroupValue(containerId) {
+  const container = document.getElementById(containerId);
+  if (!container) return 'BUENO';
+  const active = container.querySelector('.is-active-ok, .is-active-warn, .is-active-vencido');
+  return active ? (active.getAttribute('data-cond') || 'BUENO') : 'BUENO';
+}
+
+function populateCorregirZonaSelect(selectId, selectedZona, allowNewOption = false) {
+  const sel = document.getElementById(selectId);
+  if (!sel) return;
+  const zonasBase = Array.isArray(state.zonas) && state.zonas.length > 0 ? state.zonas.slice() : CONFIG.DEFAULT_ZONAS.slice();
+  const selTrim = String(selectedZona || '').trim();
+  if (selTrim && !zonasBase.some((z) => z.toLowerCase() === selTrim.toLowerCase())) {
+    zonasBase.unshift(selTrim);
+  }
+  let html = zonasBase.map((z) => `<option value="${escapeHtml(z)}">${escapeHtml(z)}</option>`).join('');
+  if (allowNewOption) {
+    html += '<option value="__NUEVA__">+ Nueva zona...</option>';
+  }
+  sel.innerHTML = html;
+  sel.value = selTrim || zonasBase[0] || 'Mostrador';
+}
+
+function setCorregirModalMode(modo) {
+  const safeMode = (modo === 'dividir' || modo === 'anular') ? modo : 'editar';
+  if (state.modalCorregirEntry) {
+    state.modalCorregirEntry.modo = safeMode;
+  }
+  document.querySelectorAll('#corregir-modo-tabs [data-corregir-modo]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.getAttribute('data-corregir-modo') === safeMode);
+  });
+  const pEdit = document.getElementById('corregir-panel-editar');
+  const pDiv = document.getElementById('corregir-panel-dividir');
+  const pAnu = document.getElementById('corregir-panel-anular');
+  if (pEdit) pEdit.classList.toggle('hidden', safeMode !== 'editar');
+  if (pDiv) pDiv.classList.toggle('hidden', safeMode !== 'dividir');
+  if (pAnu) pAnu.classList.toggle('hidden', safeMode !== 'anular');
+
+  const btnEdit = document.getElementById('btn-confirm-corregir');
+  const btnDiv = document.getElementById('btn-confirm-dividir');
+  const btnAnu = document.getElementById('btn-confirm-solo-anular');
+  if (btnEdit) btnEdit.classList.toggle('hidden', safeMode !== 'editar');
+  if (btnDiv) btnDiv.classList.toggle('hidden', safeMode !== 'dividir');
+  if (btnAnu) btnAnu.classList.toggle('hidden', safeMode !== 'anular');
+
+  const errEl = document.getElementById('modal-corregir-error');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (safeMode === 'dividir') updateDividirLivePreview();
+}
+
+function updateDividirLivePreview() {
+  const entry = state.modalCorregirEntry;
+  const totalOrig = entry ? Number(entry.cantidad) || 0 : 0;
+  const rawB = String((document.getElementById('corregir-div-b-cant') || {}).value || '').replace(',', '.').trim();
+  const cantB = Number(rawB);
+  const bValid = rawB !== '' && isFinite(cantB) && cantB > 0 && cantB < totalOrig;
+  const aEl = document.getElementById('dividir-preview-a');
+  const bEl = document.getElementById('dividir-preview-b');
+  if (!aEl || !bEl) return;
+  if (bValid) {
+    const cantA = roundNum(totalOrig - cantB, 4);
+    aEl.textContent = `${formatQty(cantA)} ${getCondChipGroupValue('corregir-div-a-conds')}`;
+    bEl.textContent = `${formatQty(cantB)} ${getCondChipGroupValue('corregir-div-b-conds')}`;
+  } else {
+    aEl.textContent = `${formatQty(totalOrig)} (original)`;
+    bEl.textContent = '0';
+  }
+}
+
 function startEditCountEntry(entry) {
   if (!state.session || !entry || !entry.codigo) return;
 
@@ -5339,69 +5441,69 @@ function startEditCountEntry(entry) {
       })
     : null;
 
-  if (localTx) {
-    const removeId = String(localTx.client_tx_id || localTx.uuid).trim();
-    state.txQueue = state.txQueue.filter((q) => String(q.client_tx_id || q.uuid).trim() !== removeId);
-    const withErr = state.txQueue.find((t) => t.lastError);
-    state.txFailed = Boolean(withErr);
-    state.lastTxError = withErr ? withErr.lastError : '';
-    if (state.lastSavedForUndo && state.lastSavedForUndo.uuid === removeId) {
-      hideToast();
-      state.lastSavedForUndo = null;
-    }
-    saveTxQueue();
-    invalidateLogCacheForCode(item.c, false);
-    closeModal('modal-log-producto');
-
-    preloadEntryIntoPinnedForm(item, localTx);
-    showToast(`✎ Retirado de cola local (${item.c}). Ajusta la cantidad y guarda.`);
-    return;
-  }
-
-  // Caso B: Confirmada en Google Sheets
-  if (!canUserEditHistoryItem(entry, false)) return;
-
-  if (!navigator.onLine) {
+  if (!localTx && !canUserEditHistoryItem(entry, false)) return;
+  if (!localTx && !navigator.onLine) {
     playBeep('error');
-    showToast('Sin conexión para anular un registro ya confirmado en el Sheet.');
+    showToast('Sin conexión para editar o anular un registro ya confirmado en el Sheet.');
     return;
   }
 
+  const origObj = localTx || entry;
   state.modalCorregirEntry = {
-    uuid: String(entry.uuid || '').trim(),
+    isPendingLocal: Boolean(localTx),
+    localTxId: localTx ? String(localTx.client_tx_id || localTx.uuid).trim() : '',
+    uuid: String(origObj.uuid || '').trim(),
+    client_tx_id: String(origObj.client_tx_id || '').trim(),
     codigo: item.c,
-    cantidad: Number(entry.cantidad) || 0,
-    formula: String(entry.formula || entry.calculo || '').trim(),
-    condicion: String(entry.condicion || 'BUENO').trim().toUpperCase(),
-    zona: String(entry.zona || entry.ubicacion || '').trim(),
-    nota: String(entry.nota || '').trim(),
-    fecha_hora: entry.fecha_hora || '',
-    usuario: String(entry.usuario || '').trim(),
-    ronda: Math.max(1, Number(entry.ronda) || 1)
+    cantidad: Number(origObj.cantidad) || 0,
+    formula: String(origObj.formula || origObj.calculo || '').trim(),
+    condicion: String(origObj.condicion || 'BUENO').trim().toUpperCase(),
+    zona: String(origObj.zona || origObj.ubicacion || state.zonaActiva || 'Mostrador').trim(),
+    nota: String(origObj.nota || '').trim(),
+    fecha_hora: origObj.fecha_hora || '',
+    usuario: String(origObj.usuario || '').trim(),
+    ronda: Math.max(1, Number(origObj.ronda) || 1),
+    modo: 'editar'
   };
 
-  const errEl = document.getElementById('modal-corregir-error');
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
+  const titleEl = document.getElementById('modal-corregir-title');
+  if (titleEl) titleEl.textContent = localTx ? 'Editar toma en cola local' : 'Editar / Reclasificar toma';
 
   const summaryEl = document.getElementById('modal-corregir-summary');
   const qtySign = state.modalCorregirEntry.cantidad >= 0 ? '+' : '';
   const formulaNote = state.modalCorregirEntry.formula ? ` (${state.modalCorregirEntry.formula})` : '';
   const fechaHoraTxt = formatFechaHoraHistorial(state.modalCorregirEntry.fecha_hora, true);
+  const badgeLocal = localTx ? ' <span class="micro-tag micro-tag-pend">⏳ En cola</span>' : '';
 
   summaryEl.innerHTML = `
-    <div><strong>${escapeHtml(item.c)} · ${escapeHtml(item.d)}</strong></div>
+    <div><strong>${escapeHtml(item.c)} · ${escapeHtml(item.d)}</strong>${badgeLocal}</div>
     <div>Fecha y hora: <strong class="tabular-nums">${escapeHtml(fechaHoraTxt)}</strong></div>
-    <div>Zona: <strong>${escapeHtml(state.modalCorregirEntry.zona || 'Sin zona')}</strong> · Condición: <strong>${escapeHtml(state.modalCorregirEntry.condicion)}</strong></div>
-    <div>Cantidad anterior: <strong class="tabular-nums">${escapeHtml(qtySign + formatQty(state.modalCorregirEntry.cantidad))} ${escapeHtml(item.u)}${escapeHtml(formulaNote)}</strong>${state.modalCorregirEntry.usuario ? ` · ${escapeHtml(state.modalCorregirEntry.usuario)}` : ''}</div>`;
+    <div>Actual: <strong class="tabular-nums">${escapeHtml(qtySign + formatQty(state.modalCorregirEntry.cantidad))} ${escapeHtml(item.u)}${escapeHtml(formulaNote)}</strong> · <strong>${escapeHtml(state.modalCorregirEntry.condicion)}</strong> · ${escapeHtml(state.modalCorregirEntry.zona)}</div>`;
 
+  // Precargar controles Editar
+  const cantEditEl = document.getElementById('corregir-edit-cant');
+  if (cantEditEl) cantEditEl.value = String(state.modalCorregirEntry.cantidad);
+  setCondChipGroupValue('corregir-edit-conds', state.modalCorregirEntry.condicion);
+  populateCorregirZonaSelect('corregir-edit-zona', state.modalCorregirEntry.zona, true);
+  const nuevaZonaRow = document.getElementById('corregir-edit-zona-nueva-row');
+  const nuevaZonaInput = document.getElementById('corregir-edit-zona-nueva');
+  if (nuevaZonaRow) nuevaZonaRow.classList.add('hidden');
+  if (nuevaZonaInput) nuevaZonaInput.value = '';
+  const notaEditEl = document.getElementById('corregir-edit-nota');
+  if (notaEditEl) notaEditEl.value = state.modalCorregirEntry.nota;
+
+  // Precargar controles Dividir
+  setCondChipGroupValue('corregir-div-a-conds', state.modalCorregirEntry.condicion);
+  populateCorregirZonaSelect('corregir-div-a-zona', state.modalCorregirEntry.zona, false);
+  const divBCant = document.getElementById('corregir-div-b-cant');
+  if (divBCant) divBCant.value = '';
+  setCondChipGroupValue('corregir-div-b-conds', state.modalCorregirEntry.condicion === 'VENCIDO' ? 'DAÑADO' : 'VENCIDO');
+  populateCorregirZonaSelect('corregir-div-b-zona', state.modalCorregirEntry.zona, false);
+  const divBNota = document.getElementById('corregir-div-b-nota');
+  if (divBNota) divBNota.value = '';
+
+  setCorregirModalMode('editar');
   openModal('modal-corregir');
-  requestAnimationFrame(() => {
-    const btn = document.getElementById('btn-confirm-corregir');
-    if (btn) btn.focus();
-  });
 }
 
 function handleCorrectRecentAction(recentKey) {
@@ -5615,80 +5717,225 @@ function handleHistoryRowClick(e) {
 
 async function confirmCorregirSheetEntry() {
   const entry = state.modalCorregirEntry;
-  if (!entry || !entry.uuid) {
+  if (!entry) {
     closeModal('modal-corregir');
     return;
   }
 
   const errEl = document.getElementById('modal-corregir-error');
+  const showModalErr = (msg) => {
+    if (errEl) {
+      errEl.textContent = msg;
+      errEl.classList.remove('hidden');
+    }
+    showToast(msg);
+  };
   if (errEl) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
 
+  const rawCant = String((document.getElementById('corregir-edit-cant') || {}).value || '').replace(',', '.').trim();
+  const cantVal = Number(rawCant);
+  if (!rawCant || !isFinite(cantVal) || cantVal <= 0) {
+    showModalErr('Ingresa una cantidad válida mayor a 0.');
+    return;
+  }
+  const condVal = getCondChipGroupValue('corregir-edit-conds');
+  const zonaSel = String((document.getElementById('corregir-edit-zona') || {}).value || '').trim();
+  let zonaVal = zonaSel;
+  if (zonaSel === '__NUEVA__') {
+    zonaVal = String((document.getElementById('corregir-edit-zona-nueva') || {}).value || '').trim();
+    if (!zonaVal) {
+      showModalErr('Escribe el nombre de la nueva zona.');
+      return;
+    }
+    if (!state.zonas.some((z) => z.toLowerCase() === zonaVal.toLowerCase())) {
+      state.zonas.push(zonaVal);
+      localStorage.setItem(STORAGE_KEYS.ZONAS, JSON.stringify(state.zonas));
+    }
+  }
+  if (!zonaVal) {
+    showModalErr('La zona no puede estar vacía.');
+    return;
+  }
+  const notaVal = String((document.getElementById('corregir-edit-nota') || {}).value || '').trim();
+
+  // Caso A: Pendiente en cola local -> editar directo sin llamar servidor
+  if (entry.isPendingLocal && entry.localTxId) {
+    const idx = state.txQueue.findIndex((q) => String(q.client_tx_id || q.uuid).trim() === entry.localTxId);
+    if (idx !== -1) {
+      state.txQueue[idx] = {
+        ...state.txQueue[idx],
+        cantidad: roundNum(cantVal, 4),
+        formula: String(roundNum(cantVal, 4)),
+        condicion: condVal,
+        zona: zonaVal,
+        ubicacion: zonaVal,
+        nota: notaVal
+      };
+      saveTxQueue();
+      invalidateLogCacheForCode(entry.codigo, false);
+      renderPinnedHistory();
+      renderTable({ preserveScroll: true });
+      closeModal('modal-corregir');
+      state.modalCorregirEntry = null;
+      playBeep('success');
+      showToast(`✓ Toma local actualizada (${formatQty(cantVal)} ${condVal} · ${zonaVal}).`);
+    }
+    return;
+  }
+
+  // Caso B: Confirmada en Sheet -> editar_conteo atómico
+  if (!entry.uuid) {
+    closeModal('modal-corregir');
+    return;
+  }
   const btn = document.getElementById('btn-confirm-corregir');
   btn.disabled = true;
-  btn.textContent = 'Anulando...';
+  btn.textContent = 'Guardando...';
 
   try {
-    await callGasApi('anular_conteo', { uuid: entry.uuid });
-
-    // Éxito confirmado: actualizar caché local (logCache + acumuladoMap), cerrar modal, precargar datos y refrescar servidor
-    state.ultimosBloque = state.ultimosBloque.filter((u) => String(u.uuid || '').trim() !== entry.uuid);
-    removeAnnulledUuidFromLogCache(entry.codigo, entry.uuid);
-    if (state.pinned && state.pinned.item.c === entry.codigo) {
-      const updatedCached = getLogCacheEntry(entry.codigo);
-      if (updatedCached && updatedCached.data) {
-        state.pinned.logData = updatedCached.data;
-      } else if (state.pinned.logData && Array.isArray(state.pinned.logData.items)) {
-        const remainingItems = state.pinned.logData.items.filter((x) => String(x.uuid || '').trim() !== entry.uuid);
-        const newTotal = remainingItems.reduce((acc, x) => roundNum(acc + (Number(x.cantidad) || 0), 4), 0);
-        state.pinned.logData = {
-          ...state.pinned.logData,
-          items: remainingItems,
-          total: newTotal,
-          tomas: remainingItems.length
-        };
-      }
-    }
+    const res = await callGasApi('editar_conteo', {
+      uuid: entry.uuid,
+      modo: 'editar',
+      cantidad: roundNum(cantVal, 4),
+      condicion: condVal,
+      zona: zonaVal,
+      nota: notaVal
+    });
 
     closeModal('modal-corregir');
-    closeModal('modal-log-producto');
     state.modalCorregirEntry = null;
 
-    const item = state.catalogoMap.get(entry.codigo) || {
-      c: entry.codigo,
-      d: '(Artículo ' + entry.codigo + ')',
-      m: '',
-      f: '',
-      u: 'UND',
-      dec: 0,
-      a: 1,
-      ft: 0,
-      uf: '',
-      st: 1
-    };
-
-    preloadEntryIntoPinnedForm(item, entry);
-
-    // Actualizar resumen_bloque y log_producto reales desde el servidor en segundo plano
-    fetchResumenBloque(true);
-    fetchLogProducto(item.c, 'pinned', { force: true });
-
-    playBeep('stop');
-    showToast(`↩ Toma anterior anulada (${item.c}). Ingresa la cantidad correcta y pulsa Enter.`);
-  } catch (err) {
-    // Si anular_conteo falla: mostrar error real y NO abrir ni precargar nada
-    const realMsg = (err && err.message) ? err.message : String(err);
-    playBeep('error');
-    if (errEl) {
-      errEl.textContent = realMsg;
-      errEl.classList.remove('hidden');
+    if (res && res.sin_cambios) {
+      showToast('No hubo cambios respecto a la toma original.');
+      return;
     }
-    showToast('No se pudo anular: ' + realMsg);
+
+    invalidateLogCacheForCode(entry.codigo, true);
+    await fetchResumenBloque(true);
+    if (state.pinned && state.pinned.item.c === entry.codigo) {
+      await fetchLogProducto(entry.codigo, 'pinned', { force: true });
+    }
+    if (state.modalLogCodigo === entry.codigo) {
+      await fetchLogProducto(entry.codigo, 'modal', { force: true });
+    }
+    renderTable({ preserveScroll: true });
+    playBeep('success');
+    showToast(`✓ Toma actualizada: ${res.resumen_reemplazo || (formatQty(cantVal) + ' ' + condVal)}`);
+  } catch (err) {
+    playBeep('error');
+    showModalErr('No se pudo editar: ' + ((err && err.message) ? err.message : String(err)));
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Anular y corregir';
+    btn.textContent = 'Guardar cambios';
+  }
+}
+
+async function confirmDividirToma() {
+  const entry = state.modalCorregirEntry;
+  if (!entry) return;
+
+  const errEl = document.getElementById('modal-corregir-error');
+  const showModalErr = (msg) => {
+    if (errEl) {
+      errEl.textContent = msg;
+      errEl.classList.remove('hidden');
+    }
+    showToast(msg);
+  };
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
+  const totalOrig = roundNum(Number(entry.cantidad) || 0, 4);
+  const rawB = String((document.getElementById('corregir-div-b-cant') || {}).value || '').replace(',', '.').trim();
+  const cantB = roundNum(Number(rawB), 4);
+  if (!rawB || !isFinite(cantB) || cantB <= 0 || cantB >= totalOrig) {
+    showModalErr(`La cantidad B debe ser mayor a 0 y menor que ${formatQty(totalOrig)}.`);
+    return;
+  }
+  const cantA = roundNum(totalOrig - cantB, 4);
+  const condA = getCondChipGroupValue('corregir-div-a-conds');
+  const zonaA = String((document.getElementById('corregir-div-a-zona') || {}).value || '').trim() || entry.zona;
+  const condB = getCondChipGroupValue('corregir-div-b-conds');
+  const zonaB = String((document.getElementById('corregir-div-b-zona') || {}).value || '').trim() || entry.zona;
+  const notaB = String((document.getElementById('corregir-div-b-nota') || {}).value || '').trim();
+
+  // Caso A: Pendiente local -> dividir directamente en la cola
+  if (entry.isPendingLocal && entry.localTxId) {
+    const idx = state.txQueue.findIndex((q) => String(q.client_tx_id || q.uuid).trim() === entry.localTxId);
+    if (idx !== -1) {
+      const origTx = state.txQueue[idx];
+      const txA = {
+        ...origTx,
+        cantidad: cantA,
+        formula: String(cantA),
+        condicion: condA,
+        zona: zonaA,
+        ubicacion: zonaA
+      };
+      const newUidB = generateUUID();
+      const txB = {
+        ...origTx,
+        uuid: newUidB,
+        client_tx_id: 'TX-' + newUidB,
+        cantidad: cantB,
+        formula: String(cantB),
+        condicion: condB,
+        zona: zonaB,
+        ubicacion: zonaB,
+        nota: notaB
+      };
+      state.txQueue.splice(idx, 1, txA, txB);
+      saveTxQueue();
+      invalidateLogCacheForCode(entry.codigo, false);
+      renderPinnedHistory();
+      renderTable({ preserveScroll: true });
+      closeModal('modal-corregir');
+      state.modalCorregirEntry = null;
+      playBeep('success');
+      showToast(`✓ Toma local dividida: ${formatQty(cantA)} ${condA} + ${formatQty(cantB)} ${condB}.`);
+    }
+    return;
+  }
+
+  // Caso B: Confirmada en Sheet -> editar_conteo modo: 'dividir'
+  const btn = document.getElementById('btn-confirm-dividir');
+  btn.disabled = true;
+  btn.textContent = 'Dividiendo...';
+
+  try {
+    const res = await callGasApi('editar_conteo', {
+      uuid: entry.uuid,
+      modo: 'dividir',
+      partes: [
+        { cantidad: cantA, condicion: condA, zona: zonaA, nota: entry.nota || '' },
+        { cantidad: cantB, condicion: condB, zona: zonaB, nota: notaB }
+      ]
+    });
+
+    closeModal('modal-corregir');
+    state.modalCorregirEntry = null;
+    invalidateLogCacheForCode(entry.codigo, true);
+    await fetchResumenBloque(true);
+    if (state.pinned && state.pinned.item.c === entry.codigo) {
+      await fetchLogProducto(entry.codigo, 'pinned', { force: true });
+    }
+    if (state.modalLogCodigo === entry.codigo) {
+      await fetchLogProducto(entry.codigo, 'modal', { force: true });
+    }
+    renderTable({ preserveScroll: true });
+    playBeep('success');
+    showToast(`✓ Toma dividida: ${res.resumen_reemplazo || (formatQty(cantA) + ' + ' + formatQty(cantB))}`);
+  } catch (err) {
+    playBeep('error');
+    showModalErr('No se pudo dividir: ' + ((err && err.message) ? err.message : String(err)));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Dividir toma';
   }
 }
 
@@ -5751,6 +5998,17 @@ function syncInformeControlsUI() {
       queueWarn.classList.add('hidden');
     }
   }
+
+  const tipoInf = state.informe.tipo || 'consolidado';
+  document.querySelectorAll('#informe-tipo-tabs [data-tipo-informe]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.getAttribute('data-tipo-informe') === tipoInf);
+  });
+  const actComp = document.getElementById('informe-actions-compacto');
+  const actCons = document.getElementById('informe-actions-consolidado');
+  const actCat = document.getElementById('informe-actions-catalogo');
+  if (actComp) actComp.classList.toggle('hidden', tipoInf !== 'compacto');
+  if (actCons) actCons.classList.toggle('hidden', tipoInf !== 'consolidado');
+  if (actCat) actCat.classList.toggle('hidden', tipoInf !== 'catalogo');
 }
 
 function showInformeError(msg, highlightCsvFallback = false) {
@@ -5783,6 +6041,30 @@ function renderInformePreviewKpis(report) {
   document.getElementById('kpi-productos').textContent = String(k.productos_contados || 0);
   document.getElementById('kpi-tomas').textContent = `${k.total_tomas || 0} (${formatQty(k.unidades_totales || 0)} u.)`;
   document.getElementById('kpi-anulados').textContent = String(k.anulados_periodo || 0);
+
+  const condExtraEl = document.getElementById('kpi-condiciones-extra');
+  if (condExtraEl) {
+    const pills = [];
+    if (Number(k.unidades_vencidas) > 0 || Number(k.productos_vencidos) > 0) {
+      pills.push(`<span class="report-cond-pill report-cond-pill--vencido">VENCIDO: ${k.productos_vencidos || 0} prod. (${formatQty(k.unidades_vencidas || 0)} u.)</span>`);
+    }
+    if (Number(k.unidades_danadas) > 0 || Number(k.productos_danados) > 0) {
+      pills.push(`<span class="report-cond-pill report-cond-pill--danado">DAÑADO: ${k.productos_danados || 0} prod. (${formatQty(k.unidades_danadas || 0)} u.)</span>`);
+    }
+    if (Number(k.unidades_retazo) > 0) {
+      pills.push(`<span class="report-cond-pill">RETAZO: ${formatQty(k.unidades_retazo)} u.</span>`);
+    }
+    if (Number(k.unidades_custodia) > 0) {
+      pills.push(`<span class="report-cond-pill">CUSTODIA: ${formatQty(k.unidades_custodia)} u.</span>`);
+    }
+    if (pills.length > 0) {
+      condExtraEl.innerHTML = pills.join('');
+      condExtraEl.classList.remove('hidden');
+    } else {
+      condExtraEl.innerHTML = '';
+      condExtraEl.classList.add('hidden');
+    }
+  }
 
   const partEl = document.getElementById('kpi-participantes');
   const parts = Array.isArray(k.participantes) ? k.participantes : [];
@@ -5867,21 +6149,21 @@ async function loadInformePreview() {
 
 function setInformeExportButtonsBusy(busy, activeBtnId = '', busyLabel = '') {
   state.informe.exporting = busy;
-  const ids = ['btn-export-xlsx', 'btn-export-pdf', 'btn-export-csv'];
   const defaults = {
-    'btn-export-xlsx': '📥 Exportar Excel (.xlsx)',
-    'btn-export-pdf': '🖨 Imprimir / Guardar PDF',
-    'btn-export-csv': '📄 Descargar CSV (Excel)'
+    'btn-export-xlsx': '📥 Excel (.xlsx)',
+    'btn-export-pdf': '🖨 PDF Horizontal con Foto (pestaña nueva)',
+    'btn-export-csv': '📄 CSV (respaldo)',
+    'btn-export-compacto-pdf': '🖨 PDF Compacto (pestaña nueva)',
+    'btn-export-compacto-xlsx': '📥 Excel (.xlsx)',
+    'btn-export-csv-compacto': '📄 CSV',
+    'btn-export-catalogo-open': '📱 Abrir Catálogo (Celular / Fichas)',
+    'btn-export-catalogo-html': '⬇ Descargar HTML autónomo (WhatsApp)'
   };
-  ids.forEach((id) => {
+  Object.keys(defaults).forEach((id) => {
     const btn = document.getElementById(id);
     if (!btn) return;
     btn.disabled = busy;
-    if (busy && id === activeBtnId && busyLabel) {
-      btn.textContent = busyLabel;
-    } else {
-      btn.textContent = defaults[id];
-    }
+    btn.textContent = (busy && id === activeBtnId && busyLabel) ? busyLabel : defaults[id];
   });
 }
 
@@ -5944,15 +6226,17 @@ function buildClientCsvFromReportData(report) {
   return lines.join('\r\n');
 }
 
-async function exportInformeXlsx() {
+async function exportInformeXlsx(tipoInforme = 'consolidado') {
   if (!state.session || state.informe.exporting) return;
   if (!navigator.onLine) {
     showInformeError('Sin conexión a internet para generar el archivo Excel .xlsx.', false);
     return;
   }
 
+  const isCompacto = tipoInforme === 'compacto';
+  const busyBtn = isCompacto ? 'btn-export-compacto-xlsx' : 'btn-export-xlsx';
   showInformeError('', false);
-  setInformeExportButtonsBusy(true, 'btn-export-xlsx', '⏳ Generando Excel (.xlsx)...');
+  setInformeExportButtonsBusy(true, busyBtn, '⏳ Generando Excel (.xlsx)...');
 
   try {
     const params = getInformeParams();
@@ -5961,6 +6245,7 @@ async function exportInformeXlsx() {
       fecha: params.fecha,
       alcance: params.alcance,
       almacen: params.almacen,
+      tipo_informe: isCompacto ? 'compacto' : 'consolidado',
       formato: 'xlsx'
     });
 
@@ -6033,7 +6318,8 @@ async function exportInformeCsv() {
   }
 }
 
-function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
+function buildPrintableReportHtml(report, includeFullDocWrapper = true, tipoInforme = 'consolidado') {
+  const isCompacto = tipoInforme === 'compacto';
   const k = report.kpis || {};
   const canSeeStock = report.ver_stock === true;
   const includePrice = report.incluir_precio_tienda === true;
@@ -6050,17 +6336,21 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
     .rpt-kpi { border: 1px solid #CBD5E1; border-radius: 6px; padding: 4px 6px; background: #F8FAFC; }
     .rpt-kpi-lbl { display: block; font-size: 8px; font-weight: 700; text-transform: uppercase; color: #64748B; }
     .rpt-kpi-val { font-size: 11.5px; font-weight: 800; color: #0F172A; font-variant-numeric: tabular-nums; }
+    .rpt-kpi--venc { background: #FFF1F2; border-color: #FDA4AF; }
+    .rpt-kpi--venc .rpt-kpi-val { color: #9F1239; }
     .rpt-parts { border: 1px solid #E2E8F0; border-radius: 6px; padding: 4px 8px; margin-bottom: 10px; font-size: 9.5px; color: #334155; background: #FFFFFF; }
     .rpt-sec-title { margin: 8px 0 4px; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.03em; color: #0F172A; }
-    .rpt-tbl { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 9px; font-variant-numeric: tabular-nums; }
-    .rpt-tbl th { background: #1E293B; color: #FFFFFF; font-weight: 700; text-align: left; padding: 4px 5px; border: 1px solid #1E293B; }
-    .rpt-tbl td { padding: 3.5px 5px; border: 1px solid #CBD5E1; vertical-align: middle; }
+    .rpt-tbl { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: ${isCompacto ? '8.5px' : '9px'}; font-variant-numeric: tabular-nums; }
+    .rpt-tbl th { background: #1E293B; color: #FFFFFF; font-weight: 700; text-align: left; padding: ${isCompacto ? '3.5px 4px' : '4px 5px'}; border: 1px solid #1E293B; }
+    .rpt-tbl td { padding: ${isCompacto ? '2.5px 4px' : '3.5px 5px'}; border: 1px solid #CBD5E1; vertical-align: middle; }
     .rpt-tbl tr:nth-child(even) td { background: #F8FAFC; }
-    .rpt-foto-cell { text-align: center; width: 42px; padding: 2px !important; }
-    .rpt-thumb { width: 34px; height: 34px; object-fit: cover; border-radius: 4px; border: 1px solid #CBD5E1; display: block; margin: 0 auto; background: #F1F5F9; }
-    .rpt-thumb-ph { width: 34px; height: 34px; border-radius: 4px; border: 1px dashed #CBD5E1; margin: 0 auto; display: flex; align-items: center; justify-content: center; color: #94A3B8; font-size: 10px; background: #F8FAFC; }
+    .rpt-foto-cell { text-align: center; width: 48px; padding: 2px !important; }
+    .rpt-thumb { width: 42px; height: 42px; background: #F8FAFC; border: 1px solid rgba(15,23,42,0.08); border-radius: 6px; display: flex; align-items: center; justify-content: center; margin: 0 auto; overflow: hidden; padding: 2px; box-sizing: border-box; }
+    .rpt-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; object-position: center; display: block; }
+    .rpt-thumb-ph { width: 42px; height: 42px; border-radius: 6px; border: 1px dashed #CBD5E1; margin: 0 auto; display: flex; align-items: center; justify-content: center; color: #94A3B8; font-size: 11px; background: #F8FAFC; }
     .rpt-num { text-align: right; font-weight: 700; white-space: nowrap; }
     .rpt-fam { color: #0369A1; font-weight: 700; }
+    .rpt-venc { color: #9F1239; background: #FFF1F2; border: 1px solid #FDA4AF; border-radius: 4px; padding: 0 4px; font-weight: 800; display: inline-block; }
     .rpt-note { color: #475569; font-style: italic; }
     .rpt-signs { margin-top: 26px; display: grid; grid-template-columns: 1fr 1fr; gap: 36px; page-break-inside: avoid; }
     .rpt-sign-box { padding-top: 24px; text-align: center; }
@@ -6070,7 +6360,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
     .rpt-toolbar-note { font-size: 11px; color: #64748B; }
     .rpt-btn { padding: 7px 14px; border-radius: 7px; border: 1px solid #CBD5E1; background: #0F172A; color: #FFFFFF; font-weight: 700; font-size: 12px; cursor: pointer; }
     .rpt-btn--sec { background: #F1F5F9; color: #0F172A; }
-    @page { size: A4 landscape; margin: 10mm; }
+    @page { size: A4 landscape; margin: 9mm; }
     @media print {
       .rpt-toolbar { display: none !important; }
       .rpt-tbl tr { page-break-inside: avoid; }
@@ -6082,18 +6372,28 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
     ? parts.map((p) => `${escapeHtml(p.etiqueta)} (${p.tomas} tomas · ${escapeHtml(p.primera_hora)}–${escapeHtml(p.ultima_hora)})`).join(' &nbsp;|&nbsp; ')
     : 'Sin tomas activas en el período.';
 
+  const formatCondCell = (condStr) => {
+    const s = String(condStr || 'BUENO');
+    if (/VENCIDO/i.test(s)) {
+      return `<span class="rpt-venc">${escapeHtml(s)}</span>`;
+    }
+    return escapeHtml(s);
+  };
+
   let rowsResHtml = '';
   if (resumen.length === 0) {
-    const colSpanRes = 11 + (canSeeStock ? 2 : 0) + (includePrice ? 1 : 0);
+    const colSpanRes = (isCompacto ? 10 : 11) + (canSeeStock ? 2 : 0) + (includePrice ? 1 : 0);
     rowsResHtml = `<tr><td colspan="${colSpanRes}" style="text-align:center;color:#64748B;padding:10px;">Sin productos inventariados en el filtro seleccionado.</td></tr>`;
   } else {
     resumen.forEach((p) => {
       const catItem = state.catalogoMap.get(String(p.codigo || '').trim());
       const rawFoto = p.foto_url || (catItem ? catItem.uf : '') || '';
       const thumb160 = rawFoto ? getDriveThumbUrl(rawFoto, 160) : '';
-      const fotoCellHtml = thumb160
-        ? `<img src="${escapeHtml(thumb160)}" alt="" class="rpt-thumb" onerror="this.outerHTML='<div class=&quot;rpt-thumb-ph&quot;>▫</div>';">`
-        : '<div class="rpt-thumb-ph">▫</div>';
+      const fotoCellHtml = isCompacto
+        ? ''
+        : (thumb160
+            ? `<td class="rpt-foto-cell"><div class="rpt-thumb"><img src="${escapeHtml(thumb160)}" alt="" onerror="this.parentNode.outerHTML='<div class=&quot;rpt-thumb-ph&quot;>▫</div>';"></div></td>`
+            : '<td class="rpt-foto-cell"><div class="rpt-thumb-ph">▫</div></td>');
 
       const famFmt = formatFamilia(p.familia);
       const marcaFam = [
@@ -6111,7 +6411,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
 
       rowsResHtml += `
         <tr>
-          <td class="rpt-foto-cell">${fotoCellHtml}</td>
+          ${fotoCellHtml}
           <td><strong>${escapeHtml(p.codigo)}</strong></td>
           <td>${escapeHtml(p.descripcion)}</td>
           <td>${marcaFam}</td>
@@ -6120,7 +6420,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
           <td class="rpt-num">${escapeHtml(formatQty(p.total_fisico))}</td>
           ${canSeeStock ? `<td class="rpt-num">${escapeHtml(formatQty(p.sist))}</td><td class="rpt-num">${escapeHtml(difTxt)}</td>` : ''}
           <td class="rpt-num">${p.tomas}</td>
-          <td>${escapeHtml(p.condiciones)}</td>
+          <td>${formatCondCell(p.condiciones)}</td>
           <td>${escapeHtml(p.zonas)}</td>
           <td>${escapeHtml(horasTxt)}</td>
           <td>${escapeHtml(p.usuarios || '')}</td>
@@ -6129,11 +6429,15 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
     });
   }
 
+  const extraKpiVenc = (Number(k.unidades_vencidas) > 0 || Number(k.productos_vencidos) > 0)
+    ? `<div class="rpt-kpi rpt-kpi--venc"><span class="rpt-kpi-lbl">Vencidos</span><span class="rpt-kpi-val">${k.productos_vencidos || 0} p. (${escapeHtml(formatQty(k.unidades_vencidas || 0))} u.)</span></div>`
+    : `<div class="rpt-kpi"><span class="rpt-kpi-lbl">Anulados</span><span class="rpt-kpi-val">${k.anulados_periodo || 0}</span></div>`;
+
   const bodyInner = `
     <div class="rpt-doc">
       ${includeFullDocWrapper ? `
       <div class="rpt-toolbar">
-        <span class="rpt-toolbar-note">Vista de impresión A4 horizontal (respaldo HTML). Espera la carga de miniaturas si aún cargan.</span>
+        <span class="rpt-toolbar-note">${isCompacto ? 'Informe Compacto A4 horizontal (sin fotos).' : 'Consolidado A4 horizontal con fotos cuadradas 42×42px (object-fit: contain).'}</span>
         <div style="display:flex;gap:8px;">
           <button type="button" class="rpt-btn" onclick="window.print()">🖨 Imprimir / Guardar PDF</button>
           <button type="button" class="rpt-btn rpt-btn--sec" onclick="window.close()">Cerrar</button>
@@ -6141,7 +6445,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
       </div>` : ''}
       <header class="rpt-head">
         <div>
-          <h1 class="rpt-title">ACTA / INFORME CONSOLIDADO DE TOMA FÍSICA DE INVENTARIO</h1>
+          <h1 class="rpt-title">ACTA / INFORME ${isCompacto ? 'COMPACTO' : 'CONSOLIDADO CON FOTO'} DE INVENTARIO FÍSICO</h1>
           <p class="rpt-sub">${escapeHtml(k.almacen_nombre || k.almacen || '')} &nbsp;·&nbsp; Bloque: ${escapeHtml(k.id_bloque || '')} &nbsp;·&nbsp; Alcance: ${escapeHtml(k.alcance_nombre || '')}</p>
         </div>
         <div class="rpt-meta-right">
@@ -6157,18 +6461,18 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
         <div class="rpt-kpi"><span class="rpt-kpi-lbl">Duración</span><span class="rpt-kpi-val">${escapeHtml(k.duracion_texto || '0 min')}</span></div>
         <div class="rpt-kpi"><span class="rpt-kpi-lbl">Productos</span><span class="rpt-kpi-val">${k.productos_contados || 0}</span></div>
         <div class="rpt-kpi"><span class="rpt-kpi-lbl">Tomas / Unid.</span><span class="rpt-kpi-val">${k.total_tomas || 0} / ${escapeHtml(formatQty(k.unidades_totales || 0))}</span></div>
-        <div class="rpt-kpi"><span class="rpt-kpi-lbl">Anulados</span><span class="rpt-kpi-val">${k.anulados_periodo || 0}</span></div>
+        ${extraKpiVenc}
       </section>
 
       <div class="rpt-parts">
         <strong>Participantes y Equipos (${parts.length}):</strong> ${partHtml}
       </div>
 
-      <h2 class="rpt-sec-title">Consolidado por Producto (${resumen.length})</h2>
+      <h2 class="rpt-sec-title">${isCompacto ? 'Resumen Compacto' : 'Consolidado por Producto'} (${resumen.length})</h2>
       <table class="rpt-tbl">
         <thead>
           <tr>
-            <th style="width:42px;text-align:center;">Foto</th>
+            ${isCompacto ? '' : '<th style="width:48px;text-align:center;">Foto</th>'}
             <th style="width:58px;">Código</th>
             <th>Descripción</th>
             <th style="width:118px;">Marca · (Familia)</th>
@@ -6213,7 +6517,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
           printed = true;
           try { window.focus(); window.print(); } catch (_) {}
         }
-        var imgs = Array.prototype.slice.call(document.querySelectorAll('img.rpt-thumb'));
+        var imgs = Array.prototype.slice.call(document.querySelectorAll('.rpt-thumb img'));
         if (imgs.length === 0) {
           setTimeout(doPrint, 250);
           return;
@@ -6221,7 +6525,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
         var pending = imgs.length;
         var doneOne = function() {
           pending -= 1;
-          if (pending <= 0) setTimeout(doPrint, 180);
+          if (pending <= 0) setTimeout(doPrint, 200);
         };
         imgs.forEach(function(img) {
           if (img.complete) {
@@ -6231,7 +6535,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
             img.addEventListener('error', doneOne, { once: true });
           }
         });
-        setTimeout(doPrint, 4500);
+        setTimeout(doPrint, 5000);
       })();
     <\/script>`;
 
@@ -6250,11 +6554,266 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true) {
 </html>`;
 }
 
-async function exportInformePdfPrint() {
+/**
+ * Informe 3: Catálogo Móvil / Fichas autónomo (HTML puro sin dependencias externas).
+ * Incluye buscador en vivo, filtro por condición (Todos / VENCIDO / DAÑADO / BUENO / RETAZO / CUSTODIA),
+ * miniaturas cuadradas object-fit: contain (sz=w400), y 2 modos de impresión A4 vertical:
+ * - PDF Catálogo (4-6 fichas/hoja, cuadrícula con break-inside: avoid)
+ * - PDF 1 ficha/hoja (page-break-after: always, advierte si > 40 productos)
+ */
+function buildCatalogoMovilHtml(report) {
+  const k = report.kpis || {};
+  const canSeeStock = report.ver_stock === true;
+  const includePrice = report.incluir_precio_tienda === true;
+  const resumen = Array.isArray(report.resumen_productos) ? report.resumen_productos : [];
+  const docTitle = escapeHtml((report.filename_base || 'Catalogo_Inventario') + ' — Catálogo');
+
+  const cardsHtml = resumen.map((p) => {
+    const catItem = state.catalogoMap.get(String(p.codigo || '').trim());
+    const rawFoto = p.foto_url || (catItem ? catItem.uf : '') || '';
+    const thumb400 = rawFoto ? getDriveThumbUrl(rawFoto, 400) : '';
+    const fotoHtml = thumb400
+      ? `<img src="${escapeHtml(thumb400)}" alt="" loading="lazy" decoding="async" onerror="this.parentNode.innerHTML='<span class=&quot;ph&quot;>Sin foto</span>';">`
+      : '<span class="ph">Sin foto</span>';
+
+    const cMap = (p.condiciones_map && typeof p.condiciones_map === 'object') ? p.condiciones_map : {};
+    const cKeys = Object.keys(cMap);
+    const condBadges = (cKeys.length > 0 ? cKeys : [String(p.condiciones || 'BUENO')]).map((ck) => {
+      const qtyTxt = cMap[ck] !== undefined ? ` (${formatQty(cMap[ck])})` : '';
+      const cls = ck === 'VENCIDO' ? 'badge-venc' : (ck === 'BUENO' ? 'badge-ok' : 'badge-warn');
+      return `<span class="badge ${cls}">${escapeHtml(ck + qtyTxt)}</span>`;
+    }).join('');
+    const condFilterList = (cKeys.length > 0 ? cKeys : ['BUENO']).join(' ');
+    const famFmt = formatFamilia(p.familia);
+    const precioTxt = typeof p.precio_tienda === 'number'
+      ? `S/ ${p.precio_tienda.toFixed(2)}`
+      : (p.precio_tienda ? String(p.precio_tienda) : '');
+    const searchBlob = `${p.codigo} ${p.descripcion} ${p.marca || ''} ${p.familia || ''} ${p.zonas || ''} ${p.notas || ''} ${condFilterList}`.toLowerCase();
+
+    return `
+      <article class="card" data-conds="${escapeHtml(condFilterList.toUpperCase())}" data-search="${escapeHtml(searchBlob)}">
+        <div class="card-img">${fotoHtml}</div>
+        <div class="card-body">
+          <div class="card-top">
+            <span class="code-pill">${escapeHtml(p.codigo)}</span>
+            <span class="unit-pill">${escapeHtml(p.unidad || 'UND')}</span>
+          </div>
+          <h3 class="card-desc">${escapeHtml(p.descripcion)}</h3>
+          <div class="card-meta">${escapeHtml(p.marca || '')}${p.marca && famFmt ? ' · ' : ''}${famFmt ? `<span class="fam">${escapeHtml(famFmt)}</span>` : ''}</div>
+          <div class="card-stats">
+            <div class="stat"><span class="lbl">Físico</span><strong>${escapeHtml(formatQty(p.total_fisico))}</strong></div>
+            ${includePrice && precioTxt ? `<div class="stat"><span class="lbl">Precio</span><strong>${escapeHtml(precioTxt)}</strong></div>` : ''}
+            ${canSeeStock ? `<div class="stat"><span class="lbl">Sist.</span><strong>${escapeHtml(formatQty(p.sist))}</strong></div>` : ''}
+          </div>
+          <div class="badges">${condBadges}</div>
+          <div class="card-foot">
+            <div><strong>Zona:</strong> ${escapeHtml(p.zonas || 'Sin zona')}</div>
+            <div><strong>Hora:</strong> ${escapeHtml(p.ultima_hora || p.primera_hora || '—')} · ${p.tomas || 1} toma(s)</div>
+            ${p.notas ? `<div class="note"><strong>Nota:</strong> ${escapeHtml(p.notas)}</div>` : ''}
+          </div>
+        </div>
+      </article>`;
+  }).join('');
+
+  return `<!DOCTYPE html>
+<html lang="es-PE">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${docTitle}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; background: #F1F5F9; color: #0F172A; }
+    .topbar { position: sticky; top: 0; z-index: 20; background: #0F172A; color: #FFFFFF; padding: 10px 14px; }
+    .topbar h1 { margin: 0; font-size: 14px; font-weight: 800; }
+    .topbar p { margin: 2px 0 0; font-size: 11px; color: #CBD5E1; }
+    .controls { background: #FFFFFF; border-bottom: 1px solid #E2E8F0; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+    .search { width: 100%; height: 36px; border-radius: 9px; border: 1px solid #CBD5E1; padding: 0 11px; font-size: 13px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+    .chip { border: 1px solid #CBD5E1; background: #F8FAFC; color: #334155; border-radius: 999px; padding: 5px 10px; font-size: 11px; font-weight: 700; cursor: pointer; }
+    .chip.is-active { background: #0F172A; color: #FFFFFF; border-color: #0F172A; }
+    .chip.chip-venc.is-active { background: #9F1239; border-color: #9F1239; color: #FFFFFF; }
+    .print-bar { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pbtn { border: none; border-radius: 8px; padding: 7px 11px; font-size: 11.5px; font-weight: 700; cursor: pointer; background: #0369A1; color: #FFFFFF; }
+    .pbtn--sec { background: #334155; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; padding: 10px 14px 0; }
+    .kpi { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 9px; padding: 7px 9px; }
+    .kpi span { display: block; font-size: 9.5px; font-weight: 700; color: #64748B; text-transform: uppercase; }
+    .kpi strong { font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .kpi--venc { background: #FFF1F2; border-color: #FDA4AF; color: #9F1239; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; padding: 12px 14px 28px; }
+    .card { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; break-inside: avoid; page-break-inside: avoid; }
+    .card.hidden { display: none !important; }
+    .card-img { width: 100%; aspect-ratio: 1 / 1; background: #F8FAFC; border-bottom: 1px solid rgba(15,23,42,0.08); display: flex; align-items: center; justify-content: center; padding: 8px; }
+    .card-img img { max-width: 100%; max-height: 100%; object-fit: contain; object-position: center; }
+    .card-img .ph { font-size: 12px; color: #94A3B8; font-weight: 600; }
+    .card-body { padding: 9px 10px 10px; display: flex; flex-direction: column; gap: 5px; flex: 1; }
+    .card-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .code-pill { background: #EEF2F6; border: 1px solid rgba(15,23,42,0.12); color: #0F172A; font-size: 11px; font-weight: 800; padding: 2px 6px; border-radius: 6px; font-variant-numeric: tabular-nums; }
+    .unit-pill { font-size: 10px; font-weight: 700; color: #64748B; }
+    .card-desc { margin: 0; font-size: 12.5px; font-weight: 750; line-height: 1.25; }
+    .card-meta { font-size: 10.5px; color: #64748B; }
+    .card-meta .fam { color: #0369A1; font-weight: 700; }
+    .card-stats { display: flex; gap: 10px; padding: 4px 0; border-top: 1px dashed #E2E8F0; border-bottom: 1px dashed #E2E8F0; }
+    .stat { display: flex; flex-direction: column; }
+    .stat .lbl { font-size: 9px; font-weight: 700; color: #64748B; text-transform: uppercase; }
+    .stat strong { font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .badges { display: flex; flex-wrap: wrap; gap: 4px; }
+    .badge { font-size: 9.5px; font-weight: 800; padding: 2px 6px; border-radius: 999px; }
+    .badge-ok { background: #DCFCE7; color: #166534; }
+    .badge-warn { background: #FEF3C7; color: #92400E; }
+    .badge-venc { background: #FFF1F2; color: #9F1239; border: 1px solid #FDA4AF; }
+    .card-foot { font-size: 10px; color: #475569; display: flex; flex-direction: column; gap: 2px; margin-top: auto; }
+    .note { color: #334155; font-style: italic; }
+    @page { size: A4 portrait; margin: 8mm; }
+    @media print {
+      .controls { display: none !important; }
+      body { background: #FFFFFF; }
+      body.mode-grid .grid { grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 8px 0; }
+      body.mode-grid .card-img { aspect-ratio: auto; height: 150px; }
+      body.mode-single .grid { grid-template-columns: 1fr; padding: 0; }
+      body.mode-single .card { page-break-after: always; break-after: page; border: 1px solid #CBD5E1; margin: 0; }
+      body.mode-single .card-img { aspect-ratio: 1 / 1; max-height: 360px; }
+      body.mode-single .card-desc { font-size: 18px; }
+      body.mode-single .stat strong { font-size: 20px; }
+    }
+  </style>
+</head>
+<body class="mode-grid">
+  <header class="topbar">
+    <h1>CATÁLOGO DE INVENTARIO — ${escapeHtml(k.almacen_nombre || k.almacen || '')}</h1>
+    <p>Bloque: ${escapeHtml(k.id_bloque || '')} · Fecha: ${escapeHtml(k.fecha_reporte || '')} · ${escapeHtml(k.alcance_nombre || '')}</p>
+  </header>
+  <section class="controls">
+    <input id="cat-search" type="search" class="search" placeholder="Buscar por código, descripción, marca, familia o zona...">
+    <div class="chips" id="cat-chips">
+      <button type="button" class="chip is-active" data-cond="ALL">Todos (${resumen.length})</button>
+      <button type="button" class="chip chip-venc" data-cond="VENCIDO">VENCIDO</button>
+      <button type="button" class="chip" data-cond="DAÑADO">DAÑADO</button>
+      <button type="button" class="chip" data-cond="BUENO">BUENO</button>
+      <button type="button" class="chip" data-cond="RETAZO">RETAZO</button>
+      <button type="button" class="chip" data-cond="CUSTODIA">CUSTODIA</button>
+    </div>
+    <div class="print-bar">
+      <button type="button" class="pbtn" onclick="printMode('grid')">🖨 PDF Catálogo (4–6 fichas/hoja)</button>
+      <button type="button" class="pbtn pbtn--sec" onclick="printMode('single')">📄 PDF 1 ficha/hoja</button>
+    </div>
+  </section>
+  <section class="kpis">
+    <div class="kpi"><span>Productos</span><strong>${k.productos_contados || 0}</strong></div>
+    <div class="kpi"><span>Tomas</span><strong>${k.total_tomas || 0}</strong></div>
+    <div class="kpi"><span>Unidades</span><strong>${escapeHtml(formatQty(k.unidades_totales || 0))}</strong></div>
+    ${(Number(k.unidades_vencidas) > 0 || Number(k.productos_vencidos) > 0) ? `<div class="kpi kpi--venc"><span>Vencidos</span><strong>${k.productos_vencidos || 0} (${escapeHtml(formatQty(k.unidades_vencidas || 0))} u.)</strong></div>` : ''}
+  </section>
+  <main class="grid" id="cat-grid">${cardsHtml || '<div style="padding:20px;color:#64748B;">Sin productos en el período.</div>'}</main>
+  <script>
+    (function() {
+      var activeCond = 'ALL';
+      var q = '';
+      var cards = Array.prototype.slice.call(document.querySelectorAll('.card'));
+      function applyFilter() {
+        cards.forEach(function(c) {
+          var conds = (c.getAttribute('data-conds') || '').split(/\\s+/);
+          var hay = c.getAttribute('data-search') || '';
+          var okCond = activeCond === 'ALL' || conds.indexOf(activeCond) !== -1;
+          var okQ = !q || hay.indexOf(q) !== -1;
+          c.classList.toggle('hidden', !(okCond && okQ));
+        });
+      }
+      document.getElementById('cat-search').addEventListener('input', function(e) {
+        q = String(e.target.value || '').trim().toLowerCase();
+        applyFilter();
+      });
+      document.getElementById('cat-chips').addEventListener('click', function(e) {
+        var btn = e.target.closest('[data-cond]');
+        if (!btn) return;
+        activeCond = btn.getAttribute('data-cond');
+        Array.prototype.slice.call(document.querySelectorAll('#cat-chips .chip')).forEach(function(b) {
+          b.classList.toggle('is-active', b === btn);
+        });
+        applyFilter();
+      });
+      window.printMode = function(mode) {
+        if (mode === 'single') {
+          var visible = cards.filter(function(c) { return !c.classList.contains('hidden'); }).length;
+          if (visible > 40 && !window.confirm('Se imprimirán ' + visible + ' páginas (1 ficha por hoja). ¿Continuar?')) {
+            return;
+          }
+          document.body.classList.remove('mode-grid');
+          document.body.classList.add('mode-single');
+        } else {
+          document.body.classList.remove('mode-single');
+          document.body.classList.add('mode-grid');
+        }
+        setTimeout(function() { window.print(); }, 150);
+      };
+    })();
+  <\/script>
+</body>
+</html>`;
+}
+
+async function openCatalogoMovilTab() {
   if (!state.session || state.informe.exporting) return;
   showInformeError('', false);
 
-  // 1. Abrir pestaña nueva SINCRÓNICAMENTE dentro del click (evita bloqueo de popups en Firefox/Chrome)
+  let tab = null;
+  try { tab = window.open('', '_blank'); } catch (_) { tab = null; }
+  if (tab && tab.document) {
+    tab.document.open();
+    tab.document.write('<!DOCTYPE html><html lang="es-PE"><head><meta charset="UTF-8"><title>Cargando catálogo...</title></head><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;color:#0F172A;">Cargando Catálogo Móvil / Fichas...</body></html>');
+    tab.document.close();
+  }
+
+  const params = getInformeParams();
+  let reportData = (state.informe.data && state.informe.dataKey === params.key) ? state.informe.data : null;
+  if (!reportData) {
+    setInformeExportButtonsBusy(true, 'btn-export-catalogo-open', '⏳ Cargando catálogo...');
+    try { reportData = await loadInformePreview(); } finally { setInformeExportButtonsBusy(false); }
+  }
+  if (!reportData) {
+    if (tab && !tab.closed) try { tab.close(); } catch (_) {}
+    showInformeError('No se pudo cargar el catálogo. Verifica tu conexión.', false);
+    return;
+  }
+
+  const html = buildCatalogoMovilHtml(reportData);
+  if (tab && !tab.closed && tab.document) {
+    tab.document.open();
+    tab.document.write(html);
+    tab.document.close();
+    showToast('✓ Catálogo Móvil abierto en pestaña nueva.');
+  } else {
+    showInformeError('Tu navegador bloqueó la pestaña nueva. Usa "Descargar HTML autónomo (WhatsApp)".', false);
+  }
+}
+
+async function downloadCatalogoMovilHtml() {
+  if (!state.session || state.informe.exporting) return;
+  showInformeError('', false);
+  const params = getInformeParams();
+  let reportData = (state.informe.data && state.informe.dataKey === params.key) ? state.informe.data : null;
+  if (!reportData) {
+    setInformeExportButtonsBusy(true, 'btn-export-catalogo-html', '⏳ Preparando HTML...');
+    try { reportData = await loadInformePreview(); } finally { setInformeExportButtonsBusy(false); }
+  }
+  if (!reportData) {
+    showInformeError('No se pudo cargar el catálogo para descargar.', false);
+    return;
+  }
+  const html = buildCatalogoMovilHtml(reportData);
+  const filename = (reportData.filename_base || ('Catalogo_Inventario_' + params.fecha)) + '.html';
+  triggerBlobDownload(new Blob([html], { type: 'text/html;charset=utf-8' }), filename);
+  playBeep('success');
+  showToast('✓ Catálogo HTML descargado: ' + filename);
+}
+
+async function exportInformePdfPrint(tipoInforme = 'consolidado') {
+  if (!state.session || state.informe.exporting) return;
+  showInformeError('', false);
+  const isCompacto = tipoInforme === 'compacto';
+
+  // 1. Abrir pestaña nueva SINCRÓNICAMENTE dentro del click (evita bloqueo de popups)
   let pdfTab = null;
   try {
     pdfTab = window.open('', '_blank');
@@ -6267,93 +6826,43 @@ async function exportInformePdfPrint() {
     pdfTab.document.write(
       '<!DOCTYPE html><html lang="es-PE"><head><meta charset="UTF-8"><title>Generando PDF...</title></head>' +
       '<body style="margin:0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#F8FAFC;color:#0F172A;">' +
-      '<div style="text-align:center;padding:24px;"><div style="font-size:18px;font-weight:750;margin-bottom:6px;">Generando PDF consolidado...</div>' +
-      '<div style="font-size:13px;color:#64748B;">Preparando hoja A4 horizontal con fotos y precios de tienda.</div></div></body></html>'
+      '<div style="text-align:center;padding:24px;"><div style="font-size:18px;font-weight:750;margin-bottom:6px;">Generando vista PDF...</div>' +
+      '<div style="font-size:13px;color:#64748B;">Preparando hoja A4 horizontal con cajas cuadradas uniformes.</div></div></body></html>'
     );
     pdfTab.document.close();
   }
 
-  if (!navigator.onLine) {
+  const params = getInformeParams();
+  let reportData = (state.informe.data && state.informe.dataKey === params.key)
+    ? state.informe.data
+    : null;
+
+  if (!reportData) {
+    setInformeExportButtonsBusy(true, isCompacto ? 'btn-export-compacto-pdf' : 'btn-export-pdf', '⏳ Generando PDF...');
+    try {
+      reportData = await loadInformePreview();
+    } finally {
+      setInformeExportButtonsBusy(false);
+    }
+  }
+
+  if (!reportData) {
     if (pdfTab && !pdfTab.closed) {
       try { pdfTab.close(); } catch (_) {}
     }
-    showInformeError('Sin conexión a internet para generar el PDF consolidado.', false);
+    showInformeError('No se pudo cargar los datos para generar el PDF.', true);
     return;
   }
 
-  const params = getInformeParams();
-  setInformeExportButtonsBusy(true, 'btn-export-pdf', '⏳ Generando PDF...');
-
-  try {
-    // 2. Llamar a backend reporte_dia con formato: 'pdf'
-    const res = await callGasApi('reporte_dia', {
-      id_bloque: params.id_bloque,
-      fecha: params.fecha,
-      alcance: params.alcance,
-      almacen: params.almacen,
-      formato: 'pdf'
-    });
-
-    if (res && res.base64) {
-      const binary = atob(res.base64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-      }
-      const blob = new Blob([bytes], { type: res.mime || 'application/pdf' });
-      const filename = res.filename || ('Consolidado_Inventario_' + params.fecha + '.pdf');
-
-      if (pdfTab && !pdfTab.closed) {
-        const blobUrl = URL.createObjectURL(blob);
-        try {
-          pdfTab.location.href = blobUrl;
-          setTimeout(() => URL.revokeObjectURL(blobUrl), 120000);
-          playBeep('success');
-          showToast('✓ PDF consolidado abierto en pestaña nueva.');
-          return;
-        } catch (_) {
-          // Si el navegador impide redirigir pestaña a blob URL, descargar directamente
-          try { pdfTab.close(); } catch (__) {}
-          URL.revokeObjectURL(blobUrl);
-        }
-      }
-
-      triggerBlobDownload(blob, filename);
-      playBeep('success');
-      showToast('✓ PDF descargado: ' + filename);
-      return;
-    }
-
-    throw new Error((res && res.error) ? res.error : 'El servidor no devolvió el PDF.');
-  } catch (err) {
-    // 3. Respaldo HTML limpio A4 horizontal SOLO dentro de pdfTab (pestaña nueva independiente, NUNCA dentro de la app)
-    const errMsg = (err && err.message) ? err.message : String(err);
-    let reportData = (state.informe.data && state.informe.dataKey === params.key)
-      ? state.informe.data
-      : null;
-
-    if (!reportData) {
-      reportData = await loadInformePreview();
-    }
-
-    if (!reportData) {
-      if (pdfTab && !pdfTab.closed) {
-        try { pdfTab.close(); } catch (_) {}
-      }
-      showInformeError('No se pudo generar el PDF: ' + errMsg, true);
-      return;
-    }
-
-    if (pdfTab && !pdfTab.closed && pdfTab.document) {
-      pdfTab.document.open();
-      pdfTab.document.write(buildPrintableReportHtml(reportData, true));
-      pdfTab.document.close();
-      showToast('ℹ Respaldo HTML A4 horizontal abierto en pestaña nueva (' + errMsg + ').');
-    } else {
-      showInformeError('Tu navegador bloqueó la pestaña nueva del PDF. Permite ventanas emergentes (popups) para este sitio o descarga Excel/CSV.', true);
-    }
-  } finally {
-    setInformeExportButtonsBusy(false);
+  // Priorizar vista PDF HTML A4 horizontal en pestaña nueva con cajas cuadradas 42x42px object-fit: contain
+  if (pdfTab && !pdfTab.closed && pdfTab.document) {
+    pdfTab.document.open();
+    pdfTab.document.write(buildPrintableReportHtml(reportData, true, isCompacto ? 'compacto' : 'consolidado'));
+    pdfTab.document.close();
+    playBeep('success');
+    showToast(isCompacto ? '✓ PDF Compacto abierto en pestaña nueva.' : '✓ PDF Horizontal con fotos cuadradas abierto en pestaña nueva.');
+  } else {
+    showInformeError('Tu navegador bloqueó la pestaña nueva del PDF. Permite ventanas emergentes (popups) para este sitio o descarga Excel/CSV.', true);
   }
 }
 
@@ -6658,9 +7167,21 @@ function bindEvents() {
     loadInformePreview();
   });
 
-  document.getElementById('btn-export-xlsx').addEventListener('click', exportInformeXlsx);
-  document.getElementById('btn-export-pdf').addEventListener('click', exportInformePdfPrint);
+  document.getElementById('informe-tipo-tabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-tipo-informe]');
+    if (!btn) return;
+    state.informe.tipo = btn.getAttribute('data-tipo-informe') || 'consolidado';
+    syncInformeControlsUI();
+  });
+
+  document.getElementById('btn-export-xlsx').addEventListener('click', () => exportInformeXlsx('consolidado'));
+  document.getElementById('btn-export-pdf').addEventListener('click', () => exportInformePdfPrint('consolidado'));
   document.getElementById('btn-export-csv').addEventListener('click', exportInformeCsv);
+  document.getElementById('btn-export-compacto-xlsx').addEventListener('click', () => exportInformeXlsx('compacto'));
+  document.getElementById('btn-export-compacto-pdf').addEventListener('click', () => exportInformePdfPrint('compacto'));
+  document.getElementById('btn-export-csv-compacto').addEventListener('click', exportInformeCsv);
+  document.getElementById('btn-export-catalogo-open').addEventListener('click', openCatalogoMovilTab);
+  document.getElementById('btn-export-catalogo-html').addEventListener('click', downloadCatalogoMovilHtml);
 
   document.getElementById('btn-save-perfil-alias').addEventListener('click', () => {
     const val = document.getElementById('input-perfil-alias').value.trim();
@@ -7261,7 +7782,28 @@ function bindEvents() {
   });
 
   document.getElementById('btn-save-precio').addEventListener('click', submitSuggestPrice);
+  document.getElementById('corregir-modo-tabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-corregir-modo]');
+    if (!btn) return;
+    setCorregirModalMode(btn.getAttribute('data-corregir-modo'));
+  });
+  ['corregir-edit-conds', 'corregir-div-a-conds', 'corregir-div-b-conds'].forEach((gid) => {
+    const el = document.getElementById(gid);
+    if (!el) return;
+    el.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-cond]');
+      if (!btn) return;
+      setCondChipGroupValue(gid, btn.getAttribute('data-cond'));
+      if (gid !== 'corregir-edit-conds') updateDividirLivePreview();
+    });
+  });
+  document.getElementById('corregir-edit-zona').addEventListener('change', (e) => {
+    const row = document.getElementById('corregir-edit-zona-nueva-row');
+    if (row) row.classList.toggle('hidden', e.target.value !== '__NUEVA__');
+  });
+  document.getElementById('corregir-div-b-cant').addEventListener('input', updateDividirLivePreview);
   document.getElementById('btn-confirm-corregir').addEventListener('click', confirmCorregirSheetEntry);
+  document.getElementById('btn-confirm-dividir').addEventListener('click', confirmDividirToma);
   document.getElementById('btn-confirm-solo-anular').addEventListener('click', (e) => {
     if (!state.modalCorregirEntry) return;
     executeSoloAnularEntry(state.modalCorregirEntry, e.currentTarget);

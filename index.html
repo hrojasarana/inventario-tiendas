@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=12">
+  <link rel="stylesheet" href="./styles.css?v=13">
 </head>
 <body>
 
@@ -370,6 +370,7 @@
                 <button type="button" data-cond="DAÑADO" class="tonal-chip">DAÑADO</button>
                 <button type="button" data-cond="RETAZO" class="tonal-chip">RETAZO</button>
                 <button type="button" data-cond="CUSTODIA" class="tonal-chip">CUSTODIA</button>
+                <button type="button" data-cond="VENCIDO" class="tonal-chip tonal-chip--vencido">VENCIDO</button>
               </div>
             </div>
 
@@ -589,6 +590,7 @@
             <option value="DAÑADO">DAÑADO</option>
             <option value="RETAZO">RETAZO</option>
             <option value="CUSTODIA">CUSTODIA</option>
+            <option value="VENCIDO">VENCIDO</option>
           </select>
         </div>
       </div>
@@ -653,23 +655,127 @@
   </div>
 
   <!-- ===================================================================== -->
-  <!-- MODAL 7: CONFIRMACIÓN BREVE PARA CORREGIR TOMA (anular_conteo)        -->
+  <!-- MODAL 7: EDITAR / RECLASIFICAR / DIVIDIR / SOLO ANULAR TOMA           -->
   <!-- ===================================================================== -->
   <div id="modal-corregir" class="modal-overlay hidden">
-    <div class="modal-dialog">
+    <div class="modal-dialog modal-dialog--wide">
       <div class="modal-header">
-        <h2 class="modal-title">Corregir toma registrada</h2>
+        <div style="min-width:0;">
+          <h2 id="modal-corregir-title" class="modal-title">Editar / Reclasificar toma</h2>
+          <p id="modal-corregir-subtitle" class="modal-subtitle" style="color:var(--text-muted);font-weight:600;">Ajusta, divide o anula el registro</p>
+        </div>
         <button type="button" data-close-modal="modal-corregir" class="btn-close-panel">×</button>
       </div>
+
       <div id="modal-corregir-summary" class="info-card-subtle"></div>
+
+      <!-- Selector de modo en 3 pestañas -->
+      <div id="corregir-modo-tabs" class="segmented-control corregir-modo-tabs" role="tablist">
+        <button type="button" data-corregir-modo="editar" class="filter-chip is-active">1. Editar</button>
+        <button type="button" data-corregir-modo="dividir" class="filter-chip">2. Dividir</button>
+        <button type="button" data-corregir-modo="anular" class="filter-chip">3. Solo anular</button>
+      </div>
+
+      <!-- Panel 1: Editar esta toma -->
+      <div id="corregir-panel-editar" class="corregir-panel">
+        <div class="corregir-field-row">
+          <label for="corregir-edit-cant" class="field-label">Cantidad</label>
+          <input id="corregir-edit-cant" type="text" inputmode="decimal" autocomplete="off" class="input-control tabular-nums" placeholder="Ej. 10">
+        </div>
+        <div class="corregir-field-block">
+          <span class="field-label">Condición</span>
+          <div id="corregir-edit-conds" class="cond-chips-grid">
+            <button type="button" data-cond="BUENO" class="tonal-chip is-active-ok">BUENO</button>
+            <button type="button" data-cond="DAÑADO" class="tonal-chip">DAÑADO</button>
+            <button type="button" data-cond="RETAZO" class="tonal-chip">RETAZO</button>
+            <button type="button" data-cond="CUSTODIA" class="tonal-chip">CUSTODIA</button>
+            <button type="button" data-cond="VENCIDO" class="tonal-chip tonal-chip--vencido">VENCIDO</button>
+          </div>
+        </div>
+        <div class="corregir-field-row">
+          <label for="corregir-edit-zona" class="field-label">Zona</label>
+          <select id="corregir-edit-zona" class="input-control"></select>
+        </div>
+        <div id="corregir-edit-zona-nueva-row" class="corregir-field-row hidden">
+          <label for="corregir-edit-zona-nueva" class="field-label">Nueva</label>
+          <input id="corregir-edit-zona-nueva" type="text" maxlength="24" class="input-control" placeholder="Nombre de la nueva zona">
+        </div>
+        <div class="corregir-field-row">
+          <label for="corregir-edit-nota" class="field-label">Nota</label>
+          <input id="corregir-edit-nota" type="text" maxlength="180" class="input-control" placeholder="Observación opcional...">
+        </div>
+      </div>
+
+      <!-- Panel 2: Dividir cantidad -->
+      <div id="corregir-panel-dividir" class="corregir-panel hidden">
+        <div id="dividir-live-preview" class="dividir-preview-box tabular-nums">
+          <div class="dividir-preview-item dividir-preview-item--a">
+            <span class="dividir-preview-lbl">Quedan (Parte A)</span>
+            <strong id="dividir-preview-a">0</strong>
+          </div>
+          <div class="dividir-preview-item dividir-preview-item--b">
+            <span class="dividir-preview-lbl">Pasan (Parte B)</span>
+            <strong id="dividir-preview-b">0</strong>
+          </div>
+        </div>
+
+        <div class="corregir-part-card">
+          <div class="corregir-part-title">Parte A — Quedan como</div>
+          <div class="corregir-field-block">
+            <div id="corregir-div-a-conds" class="cond-chips-grid">
+              <button type="button" data-cond="BUENO" class="tonal-chip is-active-ok">BUENO</button>
+              <button type="button" data-cond="DAÑADO" class="tonal-chip">DAÑADO</button>
+              <button type="button" data-cond="RETAZO" class="tonal-chip">RETAZO</button>
+              <button type="button" data-cond="CUSTODIA" class="tonal-chip">CUSTODIA</button>
+              <button type="button" data-cond="VENCIDO" class="tonal-chip tonal-chip--vencido">VENCIDO</button>
+            </div>
+          </div>
+          <div class="corregir-field-row">
+            <label for="corregir-div-a-zona" class="field-label">Zona A</label>
+            <select id="corregir-div-a-zona" class="input-control"></select>
+          </div>
+        </div>
+
+        <div class="corregir-part-card">
+          <div class="corregir-part-title">Parte B — Separar cantidad</div>
+          <div class="corregir-field-row">
+            <label for="corregir-div-b-cant" class="field-label">Cantidad B</label>
+            <input id="corregir-div-b-cant" type="text" inputmode="decimal" autocomplete="off" class="input-control tabular-nums" placeholder="Ej. 3">
+          </div>
+          <div class="corregir-field-block">
+            <div id="corregir-div-b-conds" class="cond-chips-grid">
+              <button type="button" data-cond="BUENO" class="tonal-chip">BUENO</button>
+              <button type="button" data-cond="DAÑADO" class="tonal-chip">DAÑADO</button>
+              <button type="button" data-cond="RETAZO" class="tonal-chip">RETAZO</button>
+              <button type="button" data-cond="CUSTODIA" class="tonal-chip">CUSTODIA</button>
+              <button type="button" data-cond="VENCIDO" class="tonal-chip tonal-chip--vencido is-active-vencido">VENCIDO</button>
+            </div>
+          </div>
+          <div class="corregir-field-row">
+            <label for="corregir-div-b-zona" class="field-label">Zona B</label>
+            <select id="corregir-div-b-zona" class="input-control"></select>
+          </div>
+          <div class="corregir-field-row">
+            <label for="corregir-div-b-nota" class="field-label">Nota B</label>
+            <input id="corregir-div-b-nota" type="text" maxlength="160" class="input-control" placeholder="Opcional: lote o motivo...">
+          </div>
+        </div>
+      </div>
+
+      <!-- Panel 3: Solo anular -->
+      <div id="corregir-panel-anular" class="corregir-panel hidden">
+        <p class="field-hint" style="font-size:12px;line-height:1.4;">
+          El registro quedará auditado como <strong>ANULADO</strong> en <code>3_Log_Conteos</code> (sin guardar <code>0</code>) y <strong>no</strong> se reabrirá la cantidad de este código. Se devolverá el foco al buscador en PC para elegir el código correcto.
+        </p>
+      </div>
+
       <p id="modal-corregir-error" class="alert-box alert-error hidden"></p>
-      <p class="field-hint">
-        El registro anterior quedará auditado como <strong>ANULADO</strong> en la hoja. Usa <strong>Anular y corregir</strong> para volver a digitar en este código, o <strong>Solo anular</strong> si te equivocaste de código.
-      </p>
+
       <div class="modal-actions modal-actions--corregir">
         <button type="button" data-close-modal="modal-corregir" class="btn-modal-secondary">Cancelar</button>
-        <button type="button" id="btn-confirm-solo-anular" class="btn-modal-solo-anular" title="Anular sin reabrir ni precargar este código">Solo anular</button>
-        <button type="button" id="btn-confirm-corregir" class="btn-modal-primary btn-modal-danger">Anular y corregir</button>
+        <button type="button" id="btn-confirm-corregir" class="btn-modal-primary btn-modal-accent">Guardar cambios</button>
+        <button type="button" id="btn-confirm-dividir" class="btn-modal-primary btn-modal-ok hidden">Dividir toma</button>
+        <button type="button" id="btn-confirm-solo-anular" class="btn-modal-solo-anular hidden" title="Anular sin reabrir ni precargar este código">Solo anular</button>
       </div>
     </div>
   </div>
@@ -752,22 +858,55 @@
               <strong id="kpi-anulados" class="report-kpi-val tabular-nums">0</strong>
             </div>
           </div>
+          <div id="kpi-condiciones-extra" class="report-cond-extra hidden"></div>
           <div id="kpi-participantes" class="report-participants"></div>
         </div>
       </div>
 
       <p id="informe-error" class="alert-box alert-error hidden"></p>
 
-      <!-- 3 botones limpios de exportación -->
-      <div class="report-export-actions">
-        <button type="button" id="btn-export-xlsx" class="btn-report-export btn-report-xlsx">
-          📥 Exportar Excel (.xlsx)
+      <!-- Selector de 3 informes: 1. Compacto, 2. Consolidado con Foto, 3. Catálogo Móvil / Fichas -->
+      <div id="informe-tipo-tabs" class="segmented-control report-tipo-tabs" role="tablist">
+        <button type="button" data-tipo-informe="compacto" class="filter-chip">1. Compacto</button>
+        <button type="button" data-tipo-informe="consolidado" class="filter-chip is-active">2. Consolidado c/ Foto</button>
+        <button type="button" data-tipo-informe="catalogo" class="filter-chip">3. Catálogo / Fichas</button>
+      </div>
+
+      <!-- Acciones según tipo de informe -->
+      <div id="informe-actions-compacto" class="report-export-actions hidden">
+        <button type="button" id="btn-export-compacto-pdf" class="btn-report-export btn-report-pdf">
+          🖨 PDF Compacto (pestaña nueva)
         </button>
+        <div class="report-export-row-2">
+          <button type="button" id="btn-export-compacto-xlsx" class="btn-report-export btn-report-xlsx">
+            📥 Excel (.xlsx)
+          </button>
+          <button type="button" id="btn-export-csv-compacto" class="btn-report-export btn-report-csv">
+            📄 CSV
+          </button>
+        </div>
+      </div>
+
+      <div id="informe-actions-consolidado" class="report-export-actions">
         <button type="button" id="btn-export-pdf" class="btn-report-export btn-report-pdf">
-          🖨 Imprimir / Guardar PDF
+          🖨 PDF Horizontal con Foto (pestaña nueva)
         </button>
-        <button type="button" id="btn-export-csv" class="btn-report-export btn-report-csv">
-          📄 Descargar CSV (Excel)
+        <div class="report-export-row-2">
+          <button type="button" id="btn-export-xlsx" class="btn-report-export btn-report-xlsx">
+            📥 Excel (.xlsx)
+          </button>
+          <button type="button" id="btn-export-csv" class="btn-report-export btn-report-csv">
+            📄 CSV (respaldo)
+          </button>
+        </div>
+      </div>
+
+      <div id="informe-actions-catalogo" class="report-export-actions hidden">
+        <button type="button" id="btn-export-catalogo-open" class="btn-report-export btn-report-catalogo">
+          📱 Abrir Catálogo (Celular / Fichas)
+        </button>
+        <button type="button" id="btn-export-catalogo-html" class="btn-report-export btn-report-csv">
+          ⬇ Descargar HTML autónomo (WhatsApp)
         </button>
       </div>
     </div>
@@ -793,6 +932,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=12"></script>
+  <script src="./app.js?v=13"></script>
 </body>
 </html>
