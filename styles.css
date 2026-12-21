@@ -23,6 +23,10 @@
   --accent-soft: #EFF6FF;
   --accent-text: #1E40AF;
   --row-selected-bg: #EFF6FF;
+  --row-counted-bg: rgba(22, 163, 74, 0.068);
+  --row-counted-hover-bg: rgba(22, 163, 74, 0.11);
+  --row-pending-bg: rgba(217, 119, 6, 0.078);
+  --row-pending-hover-bg: rgba(217, 119, 6, 0.12);
   --header-bg: #1E40AF;
 
   /* Semantic Palette */
@@ -932,34 +936,48 @@ button:disabled {
   background: #FAFBFD;
 }
 
-.erp-row.row-pending {
-  background: rgba(254, 243, 199, 0.34);
-}
-
 .erp-row.row-top-exact {
-  background: rgba(239, 246, 255, 0.65);
+  background: rgba(239, 246, 255, 0.55);
 }
 
-/* Keyboard navigation highlight (distinct from opened/pinned row) */
+/* Productos con tomas solo pendientes en cola local (inv_ia_tx_queue) */
+.erp-row.row-pending {
+  background: var(--row-pending-bg);
+}
+
+.erp-row.row-pending:hover {
+  background: var(--row-pending-hover-bg);
+}
+
+/* Productos con al menos 1 toma confirmada en servidor (n >= 1) */
+.erp-row.row-counted {
+  background: var(--row-counted-bg);
+}
+
+.erp-row.row-counted:hover {
+  background: var(--row-counted-hover-bg);
+}
+
+/* Keyboard navigation highlight (encima de row-counted / row-pending, debajo de row-selected) */
 .erp-row.is-kb-active {
-  background: rgba(37, 99, 235, 0.065);
-  box-shadow: inset 2px 0 0 rgba(37, 99, 235, 0.55), inset 0 0 0 1px rgba(37, 99, 235, 0.2);
+  background: rgba(37, 99, 235, 0.085);
+  box-shadow: inset 2.5px 0 0 rgba(37, 99, 235, 0.65), inset 0 0 0 1px rgba(37, 99, 235, 0.24);
 }
 
 [data-store-theme="t4"] .erp-row.is-kb-active,
 [data-store-theme="sup"][data-almacen="TIENDA_4_PERFILES"] .erp-row.is-kb-active {
-  background: rgba(217, 119, 6, 0.075);
-  box-shadow: inset 2px 0 0 rgba(217, 119, 6, 0.6), inset 0 0 0 1px rgba(217, 119, 6, 0.22);
+  background: rgba(217, 119, 6, 0.095);
+  box-shadow: inset 2.5px 0 0 rgba(217, 119, 6, 0.68), inset 0 0 0 1px rgba(217, 119, 6, 0.26);
 }
 
-/* Selected product highlight: soft tinted fill + 3px left accent bar (no thick frames) */
+/* Selected product highlight: soft tinted fill + 3px left accent bar (jerarquía superior) */
 .erp-row.row-selected {
   background: var(--row-selected-bg) !important;
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .erp-row.row-selected.is-kb-active {
-  box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1px rgba(15, 23, 42, 0.16);
+  box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1px rgba(15, 23, 42, 0.18);
 }
 
 .erp-table td {
@@ -988,6 +1006,33 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
+}
+
+.prod-meta-code {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 62%;
+}
+
+.prod-fam-inline {
+  flex: 0 1 auto;
+  min-width: 34px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-faint);
+  padding-left: 5px;
+  border-left: 1px solid var(--divider-strong);
+  letter-spacing: 0.01em;
+}
+
+@media (min-width: 900px) {
+  .prod-meta-code {
+    max-width: none;
+  }
+  .prod-fam-inline {
+    font-size: 10px;
+  }
 }
 
 .micro-tag {

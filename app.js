@@ -62,6 +62,7 @@ const state = {
 
   catalogo: [],
   catalogoMap: new Map(),
+  catalogoLowerMap: new Map(),
   familias: [],
   colaReconteo: [],
   // Mapa confirmado por servidor (Sheet): { COD: { t: total, n: tomas, u: usuario, z: zona } }
@@ -318,7 +319,8 @@ function getPeruTodayAndYesterdayYmd() {
 
 /**
  * Formatea fecha_hora completa ("yyyy-MM-dd HH:mm:ss", "dd/MM/yyyy HH:mm:ss" o ISO)
- * mostrando día/fecha y hora: "Hoy HH:MM", "Ayer HH:MM" o "DD/MM/YYYY HH:MM".
+ * mostrando día/fecha y hora: "Hoy HH:MM", "Ayer HH:MM" o "DD/MM/AA HH:MM"
+ * (y "DD/MM/YYYY HH:MM" cuando includeFullDateAlways === true para modales/tooltips).
  */
 function formatFechaHoraHistorial(fechaHoraStr, includeFullDateAlways = false) {
   const s = String(fechaHoraStr || '').trim();
@@ -365,14 +367,15 @@ function formatFechaHoraHistorial(fechaHoraStr, includeFullDateAlways = false) {
     return formatHoraCorta(s);
   }
 
-  const fullDateLabel = `${dd}/${mm}/${yyyy} ${hh}:${min}`;
-  if (includeFullDateAlways) return fullDateLabel;
+  if (includeFullDateAlways) {
+    return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
+  }
 
   const { hoyYmd, ayerYmd } = getPeruTodayAndYesterdayYmd();
   const ymd = `${yyyy}-${mm}-${dd}`;
   if (ymd === hoyYmd) return `Hoy ${hh}:${min}`;
   if (ymd === ayerYmd) return `Ayer ${hh}:${min}`;
-  return fullDateLabel;
+  return `${dd}/${mm}/${yyyy.slice(-2)} ${hh}:${min}`;
 }
 
 function getBatchStepForCurrentView() {
@@ -610,6 +613,218 @@ function parseTypedSearchWithQty(rawText) {
   return { query: rest, qty: val, formula };
 }
 
+/**
+ * Busca un ítem en state.catalogo por código exacto (case-insensitive).
+ * Si allowZeroStrip === true (prefijo explícito "cod"/"codigo" o codigo_explicitado de Voz IA),
+ * también intenta quitar ceros a la izquierda si el código dictado fue ej. "00295" vs "295".
+ */
+function findCatalogItemByCode(rawCode, allowZeroStrip = false) {
+  const clean = String(rawCode || '').replace(/\s+/g, '').trim();
+  if (!clean) return null;
+  const direct = state.catalogoMap.get(clean) || state.catalogoLowerMap.get(clean.toLowerCase());
+  if (direct) return direct;
+  if (allowZeroStrip && /^\d+$/.test(clean)) {
+    const stripped = clean.replace(/^0+/, '');
+    if (stripped && state.catalogoLowerMap.has(stripped)) {
+      return state.catalogoLowerMap.get(stripped);
+    }
+  }
+  return null;
+}
+
+/**
+ * Verifica si los términos adicionales (nombre/medida) coinciden con el _norm del ítem candidato.
+ */
+function doesItemMatchSearchTerms(item, rawTerms) {
+  if (!item) return false;
+  const norm = normalizarFerreteria(rawTerms);
+  if (!norm) return false;
+  const tks = norm.split(' ').filter(Boolean);
+  if (tks.length === 0) return false;
+
+  for (let i = 0; i < tks.length; i++) {
+    const tk = tks[i];
+    if (esTokenMedida(tk)) {
+      if (!item._wordSet.has(tk) && !item._normD.includes(tk)) return false;
+    } else {
+      const hit = item._wordSet.has(tk) ||
+        item._words.some((w) => w.startsWith(tk)) ||
+        (tk.length >= 3 && item._norm.includes(tk));
+      if (!hit) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Desambigua entradas en #search-input aplicando en orden las reglas de v7:
+ * 1. Prefijo explícito (cod, codigo, código, #cod): el token siguiente es código exacto, jamás cantidad
+ *    (admite también "20 cod 295 fierro", "20 del 295", "fierro 1/2 cod 295").
+ * 2. Token que coincide exacto con item.c + resto que coincide con _norm de ese mismo producto
+ *    (ej. "295 fierro" o "fierro 295"): rankea ese producto #1 y NO precarga el código como cantidad.
+ * 3. Código único existente ("3203"): rankea #1 y muestra coincidencias de prefijo debajo.
+ * 4. Número/fórmula inicial que NO es código+nombre del mismo ítem (ej. "15 fierro 1/2"): precarga cantidad.
+ */
+function parseSearchWithCodeAndQty(rawText, ignoreQty = false) {
+  const s = String(rawText || '').trim();
+  if (!s) {
+    return { query: '', priorityCode: null, qty: null, formula: '' };
+  }
+
+  // Regla 1A: Cantidad + prefijo explícito cod/codigo (+ nombre opcional), ej. "20 cod 295 fierro" o "15 unidades código 295 fierro 1/2"
+  if (!ignoreQty) {
+    const mQtyExplicitCod = s.match(
+      /^(\d+(?:\.\d+)?(?:\s*[+*×\-]\s*\d+(?:\.\d+)?)*)\s+(?:(?:unidades?|unds?|piezas?|pzas?|bolsas?|rollos?|cajas?|paquetes?|kilos?|kg|mts?|metros?)\s+)?(?:del?\s+)?(?:#?c[oó]d(?:igo)?\.?)\s*([A-Za-z0-9\-]+)(?:\s+(.*))?$/i
+    );
+    if (mQtyExplicitCod) {
+      const exprClean = mQtyExplicitCod[1].replace(/×/g, '*').replace(/\s+/g, '');
+      const val = evaluarExpresionSegura(exprClean);
+      if (val !== null && val > 0) {
+        const codeTok = mQtyExplicitCod[2].trim();
+        const restName = String(mQtyExplicitCod[3] || '').trim();
+        const found = findCatalogItemByCode(codeTok, true);
+        const formula = /[+\-*]/.test(exprClean) ? exprClean : '';
+        const qStr = found
+          ? (restName ? (doesItemMatchSearchTerms(found, restName) ? `${found.c} ${restName}` : restName) : found.c)
+          : (restName ? `${codeTok} ${restName}` : codeTok);
+        return {
+          query: qStr,
+          priorityCode: found ? found.c : null,
+          qty: val,
+          formula
+        };
+      }
+    }
+
+    // Variante hablada/escrita "20 del 295" cuando 295 existe como código en el catálogo
+    const mQtyDelCod = s.match(
+      /^(\d+(?:\.\d+)?(?:\s*[+*×\-]\s*\d+(?:\.\d+)?)*)\s+del\s+([A-Za-z0-9\-]+)(?:\s+(.*))?$/i
+    );
+    if (mQtyDelCod) {
+      const foundDel = findCatalogItemByCode(mQtyDelCod[2], true);
+      if (foundDel) {
+        const exprClean = mQtyDelCod[1].replace(/×/g, '*').replace(/\s+/g, '');
+        const val = evaluarExpresionSegura(exprClean);
+        if (val !== null && val > 0) {
+          const restName = String(mQtyDelCod[3] || '').trim();
+          const formula = /[+\-*]/.test(exprClean) ? exprClean : '';
+          return {
+            query: restName || foundDel.c,
+            priorityCode: foundDel.c,
+            qty: val,
+            formula
+          };
+        }
+      }
+    }
+  }
+
+  // Regla 1B: Prefijo explícito al inicio ("cod 3106", "código 295 fierro de media", "#cod 295") -> jamás cantidad
+  const mExplicitStart = s.match(/^(?:#?c[oó]d(?:igo)?\.?)\s*([A-Za-z0-9\-]+)(?:\s+(.*))?$/i);
+  if (mExplicitStart) {
+    const codeTok = mExplicitStart[1].trim();
+    const restName = String(mExplicitStart[2] || '').trim();
+    const found = findCatalogItemByCode(codeTok, true);
+    const qStr = found
+      ? (restName ? (doesItemMatchSearchTerms(found, restName) ? `${found.c} ${restName}` : restName) : found.c)
+      : (restName ? `${codeTok} ${restName}` : codeTok);
+    return {
+      query: qStr,
+      priorityCode: found ? found.c : null,
+      qty: null,
+      formula: ''
+    };
+  }
+
+  // Regla 1C: Prefijo explícito al final ("fierro 1/2 cod 295" o "15 fierro 1/2 cod 295")
+  const mExplicitEnd = s.match(/^(.+?)\s+(?:#?c[oó]d(?:igo)?\.?)\s*([A-Za-z0-9\-]+)$/i);
+  if (mExplicitEnd) {
+    const leftPart = mExplicitEnd[1].trim();
+    const codeTok = mExplicitEnd[2].trim();
+    const found = findCatalogItemByCode(codeTok, true);
+    if (!ignoreQty) {
+      const leftQty = parseTypedSearchWithQty(leftPart);
+      if (leftQty.qty !== null && leftQty.query) {
+        const qStrQty = found
+          ? (doesItemMatchSearchTerms(found, leftQty.query) ? `${found.c} ${leftQty.query}` : leftQty.query)
+          : `${codeTok} ${leftQty.query}`;
+        return {
+          query: qStrQty,
+          priorityCode: found ? found.c : null,
+          qty: leftQty.qty,
+          formula: leftQty.formula
+        };
+      }
+    }
+    const qStrEnd = found
+      ? (doesItemMatchSearchTerms(found, leftPart) ? `${found.c} ${leftPart}` : leftPart)
+      : `${codeTok} ${leftPart}`;
+    return {
+      query: qStrEnd,
+      priorityCode: found ? found.c : null,
+      qty: null,
+      formula: ''
+    };
+  }
+
+  // Regla 3: Un solo token sin espacios (ej. "3203") -> si existe en catálogo, #1 + prefijos debajo, jamás cantidad
+  if (!/\s/.test(s)) {
+    const singleItem = state.catalogoLowerMap.get(s.toLowerCase()) || null;
+    return {
+      query: s,
+      priorityCode: singleItem ? singleItem.c : null,
+      qty: null,
+      formula: ''
+    };
+  }
+
+  // Regla 2: "código + nombre" (ej. "295 fierro") o "nombre + código" (ej. "fierro 295"):
+  // Si algún token coincide exacto con item.c y el resto coincide con _norm de ese mismo producto -> #1 y NO cantidad
+  const rawTokens = s.split(/\s+/).filter(Boolean);
+  if (rawTokens.length >= 2) {
+    // Evaluar primero primer token, luego último token, luego intermedios
+    const order = [0, rawTokens.length - 1];
+    for (let mIdx = 1; mIdx < rawTokens.length - 1; mIdx++) order.push(mIdx);
+
+    for (let oi = 0; oi < order.length; oi++) {
+      const idx = order[oi];
+      const tok = rawTokens[idx];
+      if (!tok || /[+*×/]/.test(tok) || tok.startsWith('#')) continue;
+      const candItem = state.catalogoLowerMap.get(tok.toLowerCase());
+      if (!candItem) continue;
+
+      const restText = rawTokens.filter((_, j) => j !== idx).join(' ').trim();
+      if (!restText || !/[a-zA-ZáéíóúñÁÉÍÓÚÑ/#]/.test(restText)) continue;
+
+      if (doesItemMatchSearchTerms(candItem, restText)) {
+        return {
+          query: s,
+          priorityCode: candItem.c,
+          qty: null,
+          formula: ''
+        };
+      }
+    }
+  }
+
+  // Regla 4: Número/fórmula inicial que NO coincide como código+nombre (ej. "15 fierro 1/2") -> precargar cantidad
+  if (!ignoreQty) {
+    const parsedQty = parseTypedSearchWithQty(s);
+    if (parsedQty.qty !== null && parsedQty.query) {
+      // Verificar si después de la cantidad viene también un código+nombre (ej. "15 295 fierro")
+      const inner = parseSearchWithCodeAndQty(parsedQty.query, true);
+      return {
+        query: inner.query,
+        priorityCode: inner.priorityCode,
+        qty: parsedQty.qty,
+        formula: parsedQty.formula
+      };
+    }
+  }
+
+  return { query: s, priorityCode: null, qty: null, formula: '' };
+}
+
 /* ============================================================================
  * 4. CLIENTE API (GOOGLE APPS SCRIPT SIN CORS PREFLIGHT)
  * ============================================================================ */
@@ -667,6 +882,7 @@ async function callGasApi(action, extraPayload = {}, overridePin = null, overrid
 function indexCatalog(catalogoRaw) {
   state.catalogo = [];
   state.catalogoMap = new Map();
+  state.catalogoLowerMap = new Map();
 
   for (let i = 0; i < catalogoRaw.length; i++) {
     const raw = catalogoRaw[i];
@@ -705,6 +921,7 @@ function indexCatalog(catalogoRaw) {
 
     state.catalogo.push(item);
     state.catalogoMap.set(item.c, item);
+    if (normC) state.catalogoLowerMap.set(normC, item);
   }
 }
 
@@ -841,14 +1058,12 @@ function queryCatalogView() {
   let todos = 0;
   let contados = 0;
 
-  const directExact = exactCode
-    ? state.catalogoMap.get(String(exactCode).replace(/\s+/g, '').trim())
-    : null;
-
-  const hasSearch = Boolean(query) && !directExact;
-  const isTodosWaitingSearch = filterMode === 'todos' && !hasSearch && !directExact && !state.searchRaw.trim();
-  const rawCleanCode = hasSearch ? query.replace(/\s+/g, '').toLowerCase() : '';
-  const normQuery = hasSearch ? normalizarFerreteria(query) : '';
+  const priorityItem = exactCode ? findCatalogItemByCode(exactCode, true) : null;
+  const hasSearch = Boolean(query || priorityItem);
+  const isTodosWaitingSearch = filterMode === 'todos' && !hasSearch && !state.searchRaw.trim();
+  const effectiveQuery = query || (priorityItem ? priorityItem.c : '');
+  const rawCleanCode = hasSearch ? effectiveQuery.replace(/\s+/g, '').toLowerCase() : '';
+  const normQuery = hasSearch ? normalizarFerreteria(effectiveQuery) : '';
   const tokens = hasSearch ? Array.from(new Set((normQuery || rawCleanCode).split(' ').filter(Boolean))) : [];
 
   const plainList = [];
@@ -871,7 +1086,7 @@ function queryCatalogView() {
       if (hasConfirmed) contados++;
     }
 
-    if (directExact || isTodosWaitingSearch) continue;
+    if (isTodosWaitingSearch) continue;
 
     // 2. Filtro rápido Todos / Pendientes / Ya contados
     if (filterMode === 'contados' && !hasConfirmed) continue;
@@ -885,7 +1100,20 @@ function queryCatalogView() {
       continue;
     }
 
-    // 4. Con texto de búsqueda (usa _norm* pre-calculados)
+    // 4. Si este ítem fue priorizado por código exacto (cod X, código+nombre o codigo_explicitado de Voz IA),
+    //    garantizar posición #1 (incluso si pertenece a Nivel 2 del Maestro) conservando coincidencias debajo.
+    if (priorityItem && it.c === priorityItem.c) {
+      strictPool.push({
+        item: it,
+        score: 100000 + (it.st === 1 ? 200 : 0),
+        allMatched: true,
+        relaxedEligible: true,
+        isExact: true
+      });
+      continue;
+    }
+
+    // 5. Con texto de búsqueda (usa _norm* pre-calculados)
     const ev = evaluateCatalogItem(it, normQuery, rawCleanCode, tokens, fam);
     if (!ev) continue;
 
@@ -913,18 +1141,6 @@ function queryCatalogView() {
       isRelaxed: false,
       topExact: false,
       isWaitingSearch: true,
-      counts
-    };
-  }
-
-  if (directExact) {
-    return {
-      results: [directExact],
-      totalMatches: 1,
-      hiddenMaestroCount: 0,
-      isRelaxed: false,
-      topExact: true,
-      isWaitingSearch: false,
       counts
     };
   }
@@ -1598,8 +1814,8 @@ function buildHistoryTotalizerData(codigo, logData, pendingForCode, serverEntry)
   const html = (totalTomas > 0 || hasPending)
     ? `
       <div class="history-tot-main">
-        <span class="history-tot-item">Total confirmado: <strong>${escapeHtml(formatQty(confirmedTotal))}</strong></span>
-        ${hasPending ? `<span class="history-tot-pending">+ ${escapeHtml(formatQty(pendingTotal))} pendientes en cola</span>` : ''}
+        <span class="history-tot-item">Confirmado: <strong>${escapeHtml(formatQty(confirmedTotal))}</strong></span>
+        ${hasPending ? `<span class="history-tot-pending">+ En cola: ${escapeHtml(formatQty(pendingTotal))}</span>` : ''}
         <span class="history-tot-item">${totalTomas === 1 ? '1 toma' : totalTomas + ' tomas'}</span>
         <span class="history-tot-grand">Total general: ${escapeHtml(formatQty(totalGeneral))}</span>
       </div>
@@ -2383,8 +2599,8 @@ function renderTable(options = {}) {
     html += `
       <div class="empty-state-wrap">
         <div class="empty-state-card">
-          <p class="empty-state-title">Escribe un producto, medida (3/4, #16, 2x4) o código para buscar...</p>
-          <p class="empty-state-sub">También admite cantidad + producto (ej. "15 fierro 1/2") o dictado con 🎙 Voz IA.</p>
+          <p class="empty-state-title">Escribe un producto, código, medida (3/4, #16, 2x4) o usa Voz IA...</p>
+          <p class="empty-state-sub">Admite código + nombre ("295 fierro", "cod 3106") o cantidad + producto ("15 fierro 1/2").</p>
         </div>
       </div>`;
   } else if (res.results.length === 0) {
@@ -2433,13 +2649,17 @@ function renderTable(options = {}) {
       const isPinnedRow = Boolean(state.pinned && state.pinned.item.c === item.c);
 
       let rowCls = 'erp-row';
-      if (isPinnedRow) rowCls += ' row-selected';
-      else if (isExactRow) rowCls += ' row-top-exact';
+      if (hasConfirmed) rowCls += ' row-counted';
       else if (pend) rowCls += ' row-pending';
+      else if (isExactRow) rowCls += ' row-top-exact';
       else if (item.st === 0) rowCls += ' row-maestro-only';
+      if (isPinnedRow) rowCls += ' row-selected';
       if (idx === state.activeSearchIndex) rowCls += ' is-kb-active';
 
       const microParts = [item.c, item.m, item.u].filter(Boolean).join(' · ');
+      const famHtml = item.f
+        ? `<span class="prod-fam-inline truncate" title="${escapeHtml(item.f)}">${escapeHtml(item.f)}</span>`
+        : '';
       const sistText = verStock ? formatStockSistema(item, isSupervisor) : '';
 
       let contHtml = '';
@@ -2486,7 +2706,8 @@ function renderTable(options = {}) {
                   </div>
                   <div class="prod-meta">
                     ${statusMicroBadge}
-                    <span class="truncate tabular-nums">${escapeHtml(microParts)}</span>
+                    <span class="prod-meta-code truncate tabular-nums">${escapeHtml(microParts)}</span>
+                    ${famHtml}
                     ${item.a === 0 ? '<span class="micro-tag micro-tag-inact">INACT</span>' : ''}
                     ${item.st === 0 ? '<span class="micro-tag micro-tag-maestro">M</span>' : ''}
                     ${priceTagHtml}
@@ -3303,6 +3524,7 @@ async function sendAudioToGemini(blob, mimeType) {
       intencion: res.intencion || 'CONTAR_PRODUCTO',
       codigo_explicitado: res.codigo_explicitado || null,
       busqueda: res.busqueda_normalizada || res.termino_busqueda || '',
+      termino_busqueda: res.termino_busqueda || '',
       cantidad: res.cantidad !== undefined && res.cantidad !== null ? Number(res.cantidad) : null,
       calculo: res.calculo_detectado || '',
       condicion: res.condicion || 'BUENO',
@@ -3392,10 +3614,41 @@ function applyVoiceCommand(cmd) {
     return;
   }
 
-  if (codigo_explicitado || busqueda) {
-    state.searchRaw = busqueda || codigo_explicitado;
-    state.searchQuery = state.searchRaw;
-    state.searchExactCode = codigo_explicitado;
+  const rawCod = String(codigo_explicitado || '').trim();
+  const rawBusq = String(busqueda || cmd.termino_busqueda || '').trim();
+
+  if (rawCod || rawBusq) {
+    // Regla 5 (v7): Si interpretar_audio devuelve codigo_explicitado:
+    // - Si existe en state.catalogo: priorizarlo #1 (validando también busqueda_normalizada si vino nombre).
+    // - Si NO existe (error de dictado): fallback limpio a termino_busqueda / busqueda_normalizada sin vaciar la tabla.
+    const codItem = rawCod ? findCatalogItemByCode(rawCod, true) : null;
+    const codMatchesName = Boolean(codItem && (!rawBusq || doesItemMatchSearchTerms(codItem, rawBusq)));
+
+    let nextPriorityCode = null;
+    let nextQuery = '';
+    let displayInputVal = '';
+
+    if (codItem) {
+      nextPriorityCode = codItem.c;
+      nextQuery = rawBusq
+        ? (codMatchesName ? `${codItem.c} ${rawBusq}` : rawBusq)
+        : codItem.c;
+      displayInputVal = rawBusq ? `cod ${codItem.c} ${rawBusq}` : `cod ${codItem.c}`;
+    } else if (rawBusq) {
+      // Fallback limpio cuando el código dictado no existe en el catálogo
+      nextPriorityCode = null;
+      nextQuery = rawBusq;
+      displayInputVal = rawBusq;
+    } else {
+      // Solo se dictó un número de código no exacto: buscar por prefijo/subcadena sin dejar vacío
+      nextPriorityCode = null;
+      nextQuery = rawCod;
+      displayInputVal = rawCod;
+    }
+
+    state.searchRaw = displayInputVal;
+    state.searchQuery = nextQuery;
+    state.searchExactCode = nextPriorityCode;
     state.ignoreTypedQtyPrefix = false;
     state.resultLimit = CONFIG.SEARCH_BATCH_SIZE;
     state.pendingKbReset = true;
@@ -3404,15 +3657,22 @@ function applyVoiceCommand(cmd) {
       : null;
 
     const input = document.getElementById('search-input');
-    input.value = state.searchQuery;
+    input.value = displayInputVal;
     document.getElementById('btn-clear-search').classList.remove('hidden');
 
+    const codStatusTxt = (rawCod && !codItem && rawBusq) ? ` (cód. ${rawCod} no existe → buscando nombre)` : '';
     const qtyLabel = cantidad !== null ? ` · Cant: ${formatQty(cantidad)}${calculo ? ' (' + calculo + ')' : ''}` : '';
-    showLiveVoiceBar(`🎙 "${transcripcion || state.searchQuery}"${qtyLabel}`);
-    renderTable();
+    showLiveVoiceBar(`🎙 "${transcripcion || nextQuery}"${codStatusTxt}${qtyLabel}`);
+
+    if (state.activeTab !== 'conteo') switchTab('conteo');
+    else renderTable();
 
     const res = queryCatalogView();
-    if (res.results.length === 1 && res.topExact) {
+    const shouldAutoPin =
+      (res.results.length === 1 && res.topExact) ||
+      (Boolean(codItem) && codMatchesName && cantidad !== null && res.results[0] && res.results[0].c === codItem.c);
+
+    if (shouldAutoPin && res.results[0]) {
       pinProduct(res.results[0], {
         ronda: 1,
         initialQty: cantidad,
@@ -3938,17 +4198,24 @@ function logout() {
 function applyParsedSearch(rawValue, selectHighlightedOnEnter = false) {
   const raw = String(rawValue || '').trim();
   state.searchRaw = raw;
-  state.searchExactCode = null;
   state.resultLimit = raw
     ? CONFIG.SEARCH_BATCH_SIZE
     : (state.activeFilter === 'pendientes' ? CONFIG.PENDIENTES_BATCH_SIZE : CONFIG.CONTADOS_BATCH_SIZE);
   state.pendingKbReset = true;
 
-  let nextQuery = raw;
-  if (!state.ignoreTypedQtyPrefix && raw) {
-    const parsed = parseTypedSearchWithQty(raw);
-    if (parsed.qty !== null && parsed.query) {
-      nextQuery = parsed.query;
+  if (!raw) {
+    state.searchExactCode = null;
+    state.searchQuery = '';
+    if (state.voicePending && state.voicePending.fromTypedSearch) {
+      state.voicePending = null;
+      showLiveVoiceBar('');
+    }
+  } else {
+    const parsed = parseSearchWithCodeAndQty(raw, state.ignoreTypedQtyPrefix);
+    state.searchExactCode = parsed.priorityCode;
+    state.searchQuery = parsed.query;
+
+    if (parsed.qty !== null) {
       state.voicePending = {
         quantity: parsed.qty,
         calculo: parsed.formula || '',
@@ -3957,17 +4224,14 @@ function applyParsedSearch(rawValue, selectHighlightedOnEnter = false) {
         fromTypedSearch: true
       };
       const fTxt = parsed.formula ? ` (${parsed.formula})` : '';
-      showLiveVoiceBar(`⌨ Cant. precargada: ${formatQty(parsed.qty)}${fTxt} · Filtrando: "${parsed.query}"`);
+      const filterTarget = parsed.priorityCode ? `cód. ${parsed.priorityCode}` : `"${parsed.query}"`;
+      showLiveVoiceBar(`⌨ Cant. precargada: ${formatQty(parsed.qty)}${fTxt} · Filtrando: ${filterTarget}`);
     } else if (state.voicePending && state.voicePending.fromTypedSearch) {
       state.voicePending = null;
       showLiveVoiceBar('');
     }
-  } else if (!raw && state.voicePending && state.voicePending.fromTypedSearch) {
-    state.voicePending = null;
-    showLiveVoiceBar('');
   }
 
-  state.searchQuery = nextQuery;
   if (state.activeTab !== 'conteo') switchTab('conteo');
   else renderTable();
 
@@ -4196,7 +4460,9 @@ function bindEvents() {
     showLiveVoiceBar('');
     if (wasTyped && state.searchRaw) {
       state.ignoreTypedQtyPrefix = true;
-      state.searchQuery = state.searchRaw;
+      const parsedNoQty = parseSearchWithCodeAndQty(state.searchRaw, true);
+      state.searchExactCode = parsedNoQty.priorityCode;
+      state.searchQuery = parsedNoQty.query;
     }
     renderTable();
   });
