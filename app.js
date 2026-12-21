@@ -153,6 +153,17 @@ const state = {
   cameraContext: null,
   sinCodPhotoBase64: '',
   modalFotoCodigo: null,
+  photoEditor: {
+    active: false,
+    mode: 'existing', // 'existing' | 'new'
+    codigo: null,
+    cameraCtx: null,
+    image: null,
+    srcDataUrl: '',
+    rotation: 0,
+    fitMode: 'contain', // 'contain' | 'cover'
+    saving: false
+  },
   modalPrecioCodigo: null,
   modalLogCodigo: null,
   modalLogData: null,
@@ -5111,45 +5122,303 @@ async function handleCameraFileSelected(file) {
       const item = state.catalogoMap.get(ctx.codigo);
       if (!item) return;
 
-      item.ft = 1;
-      item.uf = dataUrl;
-      renderTable();
-      renderPinnedPanel();
-      showToast(`📷 Subiendo foto de ${item.c}...`);
-
-      const payload = {
-        codigo: item.c,
-        image_base64: dataUrl,
-        marca: item.m,
-        nombre: item.d,
-        familia: item.f || 'SIN_FAMILIA',
-        reemplazar: Boolean(ctx.reemplazar)
-      };
-
-      if (!navigator.onLine) {
-        state.offlineFotos.push(payload);
-        await persistAuxOfflineQueues();
-        await persistCatalogCache();
-        return;
-      }
-
-      callGasApi('subir_foto', payload)
-        .then(async (res) => {
-          if (res.url_foto) item.uf = res.url_foto;
-          item.ft = 1;
-          await persistCatalogCache();
-          renderTable();
-          renderPinnedPanel();
-          showToast(`✓ Foto guardada (${item.c}).`);
-        })
-        .catch(async () => {
-          state.offlineFotos.push(payload);
-          await persistAuxOfflineQueues();
-        });
+      // Abrir editor en #modal-foto para girar/encuadrar la foto local antes de subirla (cero viajes extra a Drive)
+      openPhotoEditorModalForNew(item, dataUrl, ctx);
     }
   } catch (err) {
     playBeep('error');
     showToast('Error al procesar foto: ' + err.message);
+  }
+}
+
+/* --- Editor / Rotación de fotos sobre <canvas> 800x800 (sin librerías) --- */
+
+function setPhotoEditorUiState({ editing = false, loadingText = '', isNew = false, saving = false } = {}) {
+  const imgEl = document.getElementById('modal-foto-img');
+  const canvasEl = document.getElementById('modal-foto-canvas');
+  const statusEl = document.getElementById('modal-foto-status');
+  const controlsEl = document.getElementById('modal-foto-editor-controls');
+  const viewActionsEl = document.getElementById('modal-foto-view-actions');
+  const editActionsEl = document.getElementById('modal-foto-edit-actions');
+  const saveBtn = document.getElementById('btn-modal-foto-save-edit');
+  const cancelBtn = document.getElementById('btn-modal-foto-cancel-edit');
+  const fitBtn = document.getElementById('btn-foto-fit-toggle');
+  const toolBtns = controlsEl ? controlsEl.querySelectorAll('button') : [];
+
+  if (imgEl) imgEl.classList.toggle('hidden', editing);
+  if (canvasEl) canvasEl.classList.toggle('hidden', !editing || Boolean(loadingText));
+  if (statusEl) {
+    statusEl.textContent = loadingText || '';
+    statusEl.classList.toggle('hidden', !loadingText);
+  }
+  if (controlsEl) controlsEl.classList.toggle('hidden', !editing || Boolean(loadingText));
+  if (viewActionsEl) viewActionsEl.classList.toggle('hidden', editing);
+  if (editActionsEl) editActionsEl.classList.toggle('hidden', !editing);
+
+  if (fitBtn) {
+    const isCover = state.photoEditor.fitMode === 'cover';
+    fitBtn.textContent = isCover ? 'Llenar cuadro (zoom)' : 'Ajustar completa (sin recortar)';
+    fitBtn.classList.toggle('is-cover', isCover);
+  }
+  if (saveBtn) {
+    saveBtn.disabled = saving || Boolean(loadingText);
+    saveBtn.textContent = saving
+      ? (isNew ? 'Subiendo foto...' : 'Guardando...')
+      : (isNew ? 'Subir foto' : 'Guardar foto corregida');
+  }
+  if (cancelBtn) cancelBtn.disabled = saving;
+  toolBtns.forEach((b) => { b.disabled = saving; });
+}
+
+function loadImageFromDataUrl(dataUrl) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('No se pudo cargar la imagen en el editor.'));
+    img.src = dataUrl;
+  });
+}
+
+function renderPhotoEditorCanvas() {
+  const ed = state.photoEditor;
+  const canvas = document.getElementById('modal-foto-canvas');
+  if (!canvas || !ed.image) return;
+
+  const size = 800;
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, size, size);
+
+  const img = ed.image;
+  const srcW = img.naturalWidth || img.width || 1;
+  const srcH = img.naturalHeight || img.height || 1;
+  const rot = ((ed.rotation % 360) + 360) % 360;
+  const swapped = rot === 90 || rot === 270;
+  const effW = swapped ? srcH : srcW;
+  const effH = swapped ? srcW : srcH;
+
+  const scale = ed.fitMode === 'cover'
+    ? Math.max(size / effW, size / effH)
+    : Math.min(size / effW, size / effH);
+
+  const drawW = srcW * scale;
+  const drawH = srcH * scale;
+
+  ctx.save();
+  ctx.translate(size / 2, size / 2);
+  ctx.rotate((rot * Math.PI) / 180);
+  ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.restore();
+}
+
+function resetPhotoEditorState() {
+  state.photoEditor = {
+    active: false,
+    mode: 'existing',
+    codigo: null,
+    cameraCtx: null,
+    image: null,
+    srcDataUrl: '',
+    rotation: 0,
+    fitMode: 'contain',
+    saving: false
+  };
+}
+
+function rotatePhotoEditor(deltaDeg) {
+  if (!state.photoEditor.active || !state.photoEditor.image || state.photoEditor.saving) return;
+  state.photoEditor.rotation = (((state.photoEditor.rotation + deltaDeg) % 360) + 360) % 360;
+  renderPhotoEditorCanvas();
+}
+
+function togglePhotoEditorFit() {
+  if (!state.photoEditor.active || !state.photoEditor.image || state.photoEditor.saving) return;
+  state.photoEditor.fitMode = state.photoEditor.fitMode === 'cover' ? 'contain' : 'cover';
+  renderPhotoEditorCanvas();
+  setPhotoEditorUiState({
+    editing: true,
+    isNew: state.photoEditor.mode === 'new',
+    saving: state.photoEditor.saving
+  });
+}
+
+async function openPhotoEditorModalForNew(item, dataUrl, cameraCtx) {
+  state.modalFotoCodigo = item.c;
+  state.photoEditor = {
+    active: true,
+    mode: 'new',
+    codigo: item.c,
+    cameraCtx,
+    image: null,
+    srcDataUrl: dataUrl,
+    rotation: 0,
+    fitMode: 'contain',
+    saving: false
+  };
+  document.getElementById('modal-foto-title').textContent = `${item.c} · ${item.d}`;
+  openModal('modal-foto');
+  setPhotoEditorUiState({ editing: true, loadingText: 'Preparando vista previa...', isNew: true });
+
+  try {
+    state.photoEditor.image = await loadImageFromDataUrl(dataUrl);
+    renderPhotoEditorCanvas();
+    setPhotoEditorUiState({ editing: true, loadingText: '', isNew: true });
+  } catch (err) {
+    resetPhotoEditorState();
+    closeModal('modal-foto');
+    showToast('Error al preparar vista previa: ' + err.message);
+  }
+}
+
+async function startEditExistingPhoto() {
+  const codigo = state.modalFotoCodigo;
+  if (!codigo) return;
+  const item = state.catalogoMap.get(codigo);
+  if (!item || !item.uf) {
+    showToast('Este producto aún no tiene foto guardada.');
+    return;
+  }
+
+  state.photoEditor = {
+    active: true,
+    mode: 'existing',
+    codigo,
+    cameraCtx: null,
+    image: null,
+    srcDataUrl: '',
+    rotation: 0,
+    fitMode: 'contain',
+    saving: false
+  };
+
+  setPhotoEditorUiState({ editing: true, loadingText: 'Cargando original...', isNew: false });
+
+  try {
+    let dataUrl = '';
+    if (String(item.uf).indexOf('data:') === 0) {
+      dataUrl = item.uf;
+    } else {
+      if (!navigator.onLine) {
+        throw new Error('Sin conexión para cargar la imagen original desde Drive.');
+      }
+      const res = await callGasApi('obtener_foto_base64', { codigo });
+      if (!res || !res.ok || !res.data_url) {
+        throw new Error((res && res.error) || 'No se pudo obtener la imagen original.');
+      }
+      dataUrl = res.data_url;
+    }
+
+    if (!state.photoEditor.active || state.photoEditor.codigo !== codigo) return;
+    state.photoEditor.srcDataUrl = dataUrl;
+    state.photoEditor.image = await loadImageFromDataUrl(dataUrl);
+    renderPhotoEditorCanvas();
+    setPhotoEditorUiState({ editing: true, loadingText: '', isNew: false });
+  } catch (err) {
+    playBeep('error');
+    resetPhotoEditorState();
+    setPhotoEditorUiState({ editing: false });
+    showToast(err.message || 'No se pudo abrir el editor de foto.');
+  }
+}
+
+function cancelPhotoEditor() {
+  const wasNew = state.photoEditor.mode === 'new';
+  resetPhotoEditorState();
+  setPhotoEditorUiState({ editing: false });
+  if (wasNew) {
+    closeModal('modal-foto');
+  }
+}
+
+async function savePhotoEditorChanges() {
+  const ed = state.photoEditor;
+  if (!ed.active || !ed.image || ed.saving || !ed.codigo) return;
+  const item = state.catalogoMap.get(ed.codigo);
+  if (!item) return;
+
+  const canvas = document.getElementById('modal-foto-canvas');
+  if (!canvas) return;
+
+  ed.saving = true;
+  setPhotoEditorUiState({ editing: true, isNew: ed.mode === 'new', saving: true });
+
+  const exportedDataUrl = canvas.toDataURL('image/jpeg', 0.84);
+
+  if (ed.mode === 'new') {
+    const payload = {
+      codigo: item.c,
+      image_base64: exportedDataUrl,
+      marca: item.m,
+      nombre: item.d,
+      familia: item.f || 'SIN_FAMILIA',
+      reemplazar: Boolean(ed.cameraCtx && ed.cameraCtx.reemplazar)
+    };
+
+    item.ft = 1;
+    item.uf = exportedDataUrl;
+    renderTable();
+    renderPinnedPanel();
+    resetPhotoEditorState();
+    setPhotoEditorUiState({ editing: false });
+    closeModal('modal-foto');
+    showToast(`📷 Subiendo foto de ${item.c}...`);
+
+    if (!navigator.onLine) {
+      state.offlineFotos.push(payload);
+      await persistAuxOfflineQueues();
+      await persistCatalogCache();
+      return;
+    }
+
+    callGasApi('subir_foto', payload)
+      .then(async (res) => {
+        if (res.url_foto) item.uf = res.url_foto;
+        item.ft = 1;
+        await persistCatalogCache();
+        renderTable();
+        renderPinnedPanel();
+        showToast(`✓ Foto guardada (${item.c}).`);
+      })
+      .catch(async () => {
+        state.offlineFotos.push(payload);
+        await persistAuxOfflineQueues();
+      });
+    return;
+  }
+
+  // Modo 'existing': guardar en Drive reemplazando solo la celda URL en 1_Maestro_App
+  try {
+    if (!navigator.onLine) {
+      throw new Error('Sin conexión. Conéctate a internet para reemplazar la foto en Drive.');
+    }
+    const res = await callGasApi('reemplazar_foto', {
+      codigo: item.c,
+      image_base64: exportedDataUrl
+    });
+    if (!res || !res.ok || !res.url_foto) {
+      throw new Error((res && res.error) || 'No se pudo reemplazar la foto.');
+    }
+
+    item.ft = 1;
+    item.uf = res.url_foto;
+    await persistCatalogCache();
+    renderTable();
+    renderPinnedPanel();
+
+    const imgEl = document.getElementById('modal-foto-img');
+    if (imgEl) imgEl.src = getDriveThumbUrl(res.url_foto, 1000) || res.url_foto;
+
+    resetPhotoEditorState();
+    setPhotoEditorUiState({ editing: false });
+    playBeep('success');
+    showToast(`✓ Foto corregida (${item.c}).`);
+  } catch (err) {
+    ed.saving = false;
+    setPhotoEditorUiState({ editing: true, isNew: false, saving: false });
+    playBeep('error');
+    showToast(err.message || 'Error al guardar la foto corregida.');
   }
 }
 
@@ -5158,6 +5427,10 @@ function openModal(id) {
 }
 
 function closeModal(id) {
+  if (id === 'modal-foto' && state.photoEditor && state.photoEditor.active) {
+    resetPhotoEditorState();
+    setPhotoEditorUiState({ editing: false });
+  }
   document.getElementById(id).classList.add('hidden');
 }
 
@@ -5222,6 +5495,8 @@ async function submitSinCodigo() {
 function openPhotoViewerModal(codigo) {
   const item = state.catalogoMap.get(codigo);
   if (!item) return;
+  resetPhotoEditorState();
+  setPhotoEditorUiState({ editing: false });
   state.modalFotoCodigo = codigo;
   document.getElementById('modal-foto-title').textContent = `${item.c} · ${item.d}`;
   const fullUrl = item.uf ? (getDriveThumbUrl(item.uf, 1000) || item.uf) : '';
@@ -6156,8 +6431,9 @@ function setInformeExportButtonsBusy(busy, activeBtnId = '', busyLabel = '') {
     'btn-export-compacto-pdf': '🖨 PDF Compacto (pestaña nueva)',
     'btn-export-compacto-xlsx': '📥 Excel (.xlsx)',
     'btn-export-csv-compacto': '📄 CSV',
+    'btn-export-catalogo-comercial': '🛍 Abrir Catálogo Comercial',
     'btn-export-catalogo-open': '📱 Abrir Catálogo (Celular / Fichas)',
-    'btn-export-catalogo-html': '⬇ Descargar HTML autónomo (WhatsApp)'
+    'btn-export-catalogo-html': '⬇ Descargar HTML (WhatsApp)'
   };
   Object.keys(defaults).forEach((id) => {
     const btn = document.getElementById(id);
@@ -6561,12 +6837,25 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true, tipoInfo
  * - PDF Catálogo (4-6 fichas/hoja, cuadrícula con break-inside: avoid)
  * - PDF 1 ficha/hoja (page-break-after: always, advierte si > 40 productos)
  */
-function buildCatalogoMovilHtml(report) {
+function buildCatalogoMovilHtml(report, options = {}) {
+  const defaultMode = options.defaultMode === 'inventario' ? 'inventario' : 'comercial';
+  const defaultPdfCols = [2, 3, 4, 5].includes(Number(options.defaultPdfCols)) ? Number(options.defaultPdfCols) : 4;
   const k = report.kpis || {};
   const canSeeStock = report.ver_stock === true;
   const includePrice = report.incluir_precio_tienda === true;
   const resumen = Array.isArray(report.resumen_productos) ? report.resumen_productos : [];
-  const docTitle = escapeHtml((report.filename_base || 'Catalogo_Inventario') + ' — Catálogo');
+  const tiendaNombre = k.almacen_nombre || k.almacen || '';
+  const docTitle = escapeHtml((report.filename_base || 'Catalogo_Productos') + ' — Catálogo');
+
+  // Familias únicas ordenadas para el selector compacto
+  const famSet = new Set();
+  resumen.forEach((p) => {
+    const rawFam = String(p.familia || '').trim().toUpperCase();
+    if (rawFam) famSet.add(rawFam);
+  });
+  const famOptionsHtml = Array.from(famSet).sort().map((fam) => {
+    return `<option value="${escapeHtml(fam)}">${escapeHtml(formatFamilia(fam) || fam)}</option>`;
+  }).join('');
 
   const cardsHtml = resumen.map((p) => {
     const catItem = state.catalogoMap.get(String(p.codigo || '').trim());
@@ -6584,14 +6873,16 @@ function buildCatalogoMovilHtml(report) {
       return `<span class="badge ${cls}">${escapeHtml(ck + qtyTxt)}</span>`;
     }).join('');
     const condFilterList = (cKeys.length > 0 ? cKeys : ['BUENO']).join(' ');
+    const famRaw = String(p.familia || '').trim().toUpperCase();
     const famFmt = formatFamilia(p.familia);
-    const precioTxt = typeof p.precio_tienda === 'number'
-      ? `S/ ${p.precio_tienda.toFixed(2)}`
-      : (p.precio_tienda ? String(p.precio_tienda) : '');
+    const precioNum = typeof p.precio_tienda === 'number'
+      ? p.precio_tienda
+      : (p.precio_tienda !== undefined && p.precio_tienda !== '' && !isNaN(Number(p.precio_tienda)) ? Number(p.precio_tienda) : 0);
+    const precioTxt = precioNum > 0 ? `S/ ${precioNum.toFixed(2)}` : '';
     const searchBlob = `${p.codigo} ${p.descripcion} ${p.marca || ''} ${p.familia || ''} ${p.zonas || ''} ${p.notas || ''} ${condFilterList}`.toLowerCase();
 
     return `
-      <article class="card" data-conds="${escapeHtml(condFilterList.toUpperCase())}" data-search="${escapeHtml(searchBlob)}">
+      <article class="card" data-conds="${escapeHtml(condFilterList.toUpperCase())}" data-fam="${escapeHtml(famRaw)}" data-search="${escapeHtml(searchBlob)}">
         <div class="card-img">${fotoHtml}</div>
         <div class="card-body">
           <div class="card-top">
@@ -6600,16 +6891,19 @@ function buildCatalogoMovilHtml(report) {
           </div>
           <h3 class="card-desc">${escapeHtml(p.descripcion)}</h3>
           <div class="card-meta">${escapeHtml(p.marca || '')}${p.marca && famFmt ? ' · ' : ''}${famFmt ? `<span class="fam">${escapeHtml(famFmt)}</span>` : ''}</div>
-          <div class="card-stats">
-            <div class="stat"><span class="lbl">Físico</span><strong>${escapeHtml(formatQty(p.total_fisico))}</strong></div>
-            ${includePrice && precioTxt ? `<div class="stat"><span class="lbl">Precio</span><strong>${escapeHtml(precioTxt)}</strong></div>` : ''}
-            ${canSeeStock ? `<div class="stat"><span class="lbl">Sist.</span><strong>${escapeHtml(formatQty(p.sist))}</strong></div>` : ''}
-          </div>
-          <div class="badges">${condBadges}</div>
-          <div class="card-foot">
-            <div><strong>Zona:</strong> ${escapeHtml(p.zonas || 'Sin zona')}</div>
-            <div><strong>Hora:</strong> ${escapeHtml(p.ultima_hora || p.primera_hora || '—')} · ${p.tomas || 1} toma(s)</div>
-            ${p.notas ? `<div class="note"><strong>Nota:</strong> ${escapeHtml(p.notas)}</div>` : ''}
+          <div class="card-price-com ${precioTxt ? '' : 'is-consultar'}">${precioTxt ? escapeHtml(precioTxt) : 'Consultar'}</div>
+          <div class="card-inv-only">
+            <div class="card-stats">
+              <div class="stat"><span class="lbl">Físico</span><strong>${escapeHtml(formatQty(p.total_fisico))}</strong></div>
+              ${includePrice && precioTxt ? `<div class="stat"><span class="lbl">Precio</span><strong>${escapeHtml(precioTxt)}</strong></div>` : ''}
+              ${canSeeStock ? `<div class="stat"><span class="lbl">Sist.</span><strong>${escapeHtml(formatQty(p.sist))}</strong></div>` : ''}
+            </div>
+            <div class="badges">${condBadges}</div>
+            <div class="card-foot">
+              <div><strong>Zona:</strong> ${escapeHtml(p.zonas || 'Sin zona')}</div>
+              <div><strong>Hora:</strong> ${escapeHtml(p.ultima_hora || p.primera_hora || '—')} · ${p.tomas || 1} toma(s)</div>
+              ${p.notas ? `<div class="note"><strong>Nota:</strong> ${escapeHtml(p.notas)}</div>` : ''}
+            </div>
           </div>
         </div>
       </article>`;
@@ -6621,72 +6915,132 @@ function buildCatalogoMovilHtml(report) {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${docTitle}</title>
+  <style id="cat-print-page">@page { size: A4 portrait; margin: 7mm; }</style>
   <style>
+    :root { --pdf-cols: ${defaultPdfCols}; }
     * { box-sizing: border-box; }
     body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; background: #F1F5F9; color: #0F172A; }
-    .topbar { position: sticky; top: 0; z-index: 20; background: #0F172A; color: #FFFFFF; padding: 10px 14px; }
-    .topbar h1 { margin: 0; font-size: 14px; font-weight: 800; }
+    .topbar { position: sticky; top: 0; z-index: 20; background: #0F172A; color: #FFFFFF; padding: 10px 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .topbar h1 { margin: 0; font-size: 14px; font-weight: 800; letter-spacing: 0.01em; }
     .topbar p { margin: 2px 0 0; font-size: 11px; color: #CBD5E1; }
+    .topbar-count { font-size: 11.5px; font-weight: 800; color: #E2E8F0; background: rgba(255,255,255,0.12); padding: 4px 10px; border-radius: 999px; white-space: nowrap; }
+    .inv-only { display: block; }
+    .com-only { display: none; }
+    body.view-comercial .inv-only { display: none !important; }
+    body.view-comercial .com-only { display: inline !important; }
+    body.view-comercial .card-inv-only { display: none !important; }
+    body.view-inventario .card-price-com { display: none !important; }
     .controls { background: #FFFFFF; border-bottom: 1px solid #E2E8F0; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
-    .search { width: 100%; height: 36px; border-radius: 9px; border: 1px solid #CBD5E1; padding: 0 11px; font-size: 13px; }
+    .mode-switch { display: inline-flex; background: #E2E8F0; border-radius: 10px; padding: 3px; gap: 3px; align-self: flex-start; }
+    .mode-btn { border: none; background: transparent; color: #334155; font-size: 12px; font-weight: 750; padding: 6px 12px; border-radius: 8px; cursor: pointer; }
+    .mode-btn.is-active { background: #FFFFFF; color: #0F172A; box-shadow: 0 1px 2px rgba(15,23,42,0.12); }
+    .filter-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .search { flex: 1 1 220px; height: 36px; border-radius: 9px; border: 1px solid #CBD5E1; padding: 0 11px; font-size: 13px; }
+    .fam-select, .pdf-select { height: 36px; border-radius: 9px; border: 1px solid #CBD5E1; background: #FFFFFF; color: #0F172A; padding: 0 9px; font-size: 12px; font-weight: 700; }
     .chips { display: flex; flex-wrap: wrap; gap: 5px; }
     .chip { border: 1px solid #CBD5E1; background: #F8FAFC; color: #334155; border-radius: 999px; padding: 5px 10px; font-size: 11px; font-weight: 700; cursor: pointer; }
     .chip.is-active { background: #0F172A; color: #FFFFFF; border-color: #0F172A; }
     .chip.chip-venc.is-active { background: #9F1239; border-color: #9F1239; color: #FFFFFF; }
-    .print-bar { display: flex; flex-wrap: wrap; gap: 6px; }
-    .pbtn { border: none; border-radius: 8px; padding: 7px 11px; font-size: 11.5px; font-weight: 700; cursor: pointer; background: #0369A1; color: #FFFFFF; }
+    .print-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 4px; border-top: 1px dashed #E2E8F0; }
+    .pdf-field { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 700; color: #475569; }
+    .pdf-hint { font-size: 11px; color: #B45309; font-weight: 700; }
+    .pdf-hint.hidden { display: none; }
+    .pbtn { border: none; border-radius: 8px; padding: 8px 12px; font-size: 11.5px; font-weight: 750; cursor: pointer; background: #1E3A8A; color: #FFFFFF; }
     .pbtn--sec { background: #334155; }
     .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; padding: 10px 14px 0; }
     .kpi { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 9px; padding: 7px 9px; }
     .kpi span { display: block; font-size: 9.5px; font-weight: 700; color: #64748B; text-transform: uppercase; }
     .kpi strong { font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
     .kpi--venc { background: #FFF1F2; border-color: #FDA4AF; color: #9F1239; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; padding: 12px 14px 28px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; padding: 12px 14px 28px; }
     .card { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; break-inside: avoid; page-break-inside: avoid; }
     .card.hidden { display: none !important; }
-    .card-img { width: 100%; aspect-ratio: 1 / 1; background: #F8FAFC; border-bottom: 1px solid rgba(15,23,42,0.08); display: flex; align-items: center; justify-content: center; padding: 8px; }
+    .card-img { width: 100%; aspect-ratio: 1 / 1; background: #FFFFFF; border-bottom: 1px solid #E2E8F0; display: flex; align-items: center; justify-content: center; padding: 8px; }
     .card-img img { max-width: 100%; max-height: 100%; object-fit: contain; object-position: center; }
     .card-img .ph { font-size: 12px; color: #94A3B8; font-weight: 600; }
-    .card-body { padding: 9px 10px 10px; display: flex; flex-direction: column; gap: 5px; flex: 1; }
+    .card-body { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 5px; flex: 1; }
     .card-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-    .code-pill { background: #EEF2F6; border: 1px solid rgba(15,23,42,0.12); color: #0F172A; font-size: 11px; font-weight: 800; padding: 2px 6px; border-radius: 6px; font-variant-numeric: tabular-nums; }
-    .unit-pill { font-size: 10px; font-weight: 700; color: #64748B; }
-    .card-desc { margin: 0; font-size: 12.5px; font-weight: 750; line-height: 1.25; }
-    .card-meta { font-size: 10.5px; color: #64748B; }
+    .code-pill { background: #EEF2F6; color: #0F172A; font-size: 11px; font-weight: 800; padding: 2px 7px; border-radius: 999px; font-variant-numeric: tabular-nums; }
+    .unit-pill { background: #F8FAFC; border: 1px solid #E2E8F0; font-size: 9.5px; font-weight: 700; color: #475569; padding: 1px 6px; border-radius: 999px; }
+    .card-desc { margin: 0; font-size: 12.5px; font-weight: 750; line-height: 1.3; min-height: 2.6em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .card-meta { font-size: 10.5px; color: #64748B; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .card-meta .fam { color: #0369A1; font-weight: 700; }
+    .card-price-com { margin-top: auto; background: #EFF6FF; color: #1E3A8A; border-radius: 8px; padding: 6px 9px; font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: center; }
+    .card-price-com.is-consultar { background: #F8FAFC; color: #64748B; font-size: 12px; font-weight: 700; }
     .card-stats { display: flex; gap: 10px; padding: 4px 0; border-top: 1px dashed #E2E8F0; border-bottom: 1px dashed #E2E8F0; }
     .stat { display: flex; flex-direction: column; }
     .stat .lbl { font-size: 9px; font-weight: 700; color: #64748B; text-transform: uppercase; }
     .stat strong { font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; }
-    .badges { display: flex; flex-wrap: wrap; gap: 4px; }
+    .badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
     .badge { font-size: 9.5px; font-weight: 800; padding: 2px 6px; border-radius: 999px; }
     .badge-ok { background: #DCFCE7; color: #166534; }
     .badge-warn { background: #FEF3C7; color: #92400E; }
     .badge-venc { background: #FFF1F2; color: #9F1239; border: 1px solid #FDA4AF; }
-    .card-foot { font-size: 10px; color: #475569; display: flex; flex-direction: column; gap: 2px; margin-top: auto; }
+    .card-foot { font-size: 10px; color: #475569; display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
     .note { color: #334155; font-style: italic; }
-    @page { size: A4 portrait; margin: 8mm; }
     @media print {
       .controls { display: none !important; }
-      body { background: #FFFFFF; }
-      body.mode-grid .grid { grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 8px 0; }
-      body.mode-grid .card-img { aspect-ratio: auto; height: 150px; }
+      body { background: #FFFFFF !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .topbar { position: static; background: #FFFFFF !important; color: #0F172A !important; border-bottom: 1.5px solid #0F172A; padding: 4px 0 6px; margin-bottom: 6px; }
+      .topbar h1 { font-size: 12.5px; }
+      .topbar p { color: #475569 !important; font-size: 9.5px; }
+      .topbar-count { background: #F1F5F9 !important; color: #0F172A !important; font-size: 9.5px; padding: 2px 8px; border: 1px solid #CBD5E1; }
+      .kpis { padding: 4px 0 6px; gap: 5px; }
+      .kpi { padding: 4px 7px; border: 1px solid #E2E8F0; }
+      .kpi strong { font-size: 11px; }
+      body.mode-grid .grid { grid-template-columns: repeat(var(--pdf-cols), minmax(0, 1fr)); gap: 7px; padding: 4px 0 0; }
+      body.mode-grid .card { border: 1px solid #E2E8F0; border-radius: 7px; box-shadow: none !important; }
+      body.mode-grid .card-img { aspect-ratio: auto; height: 115px; max-height: 115px; padding: 4px; border-bottom: 1px solid #E2E8F0; }
+      body.mode-grid[data-pdf-cols="2"] .card-img { height: 195px; max-height: 195px; }
+      body.mode-grid[data-pdf-cols="3"] .card-img { height: 132px; max-height: 132px; }
+      body.mode-grid[data-pdf-cols="4"] .card-img { height: 112px; max-height: 112px; }
+      body.mode-grid[data-pdf-cols="5"] .card-img { height: 92px; max-height: 92px; }
+      body.mode-grid .card-body { padding: 5px 6px 6px; gap: 3px; }
+      body.mode-grid .code-pill { font-size: 8.5px; padding: 1px 5px; }
+      body.mode-grid .unit-pill { font-size: 8px; padding: 1px 4px; }
+      body.mode-grid .card-desc { font-size: 9.5px; line-height: 1.25; min-height: 2.5em; }
+      body.mode-grid .card-meta { font-size: 8px; }
+      body.mode-grid .card-price-com { font-size: 10.5px; padding: 3px 5px; border-radius: 5px; }
+      body.mode-grid .stat .lbl { font-size: 7.5px; }
+      body.mode-grid .stat strong { font-size: 10px; }
+      body.mode-grid .badge { font-size: 7.5px; padding: 1px 4px; }
+      body.mode-grid .card-foot { font-size: 7.5px; }
       body.mode-single .grid { grid-template-columns: 1fr; padding: 0; }
       body.mode-single .card { page-break-after: always; break-after: page; border: 1px solid #CBD5E1; margin: 0; }
       body.mode-single .card-img { aspect-ratio: 1 / 1; max-height: 360px; }
-      body.mode-single .card-desc { font-size: 18px; }
+      body.mode-single .card-desc { font-size: 18px; min-height: auto; -webkit-line-clamp: unset; }
+      body.mode-single .card-price-com { font-size: 22px; }
       body.mode-single .stat strong { font-size: 20px; }
     }
   </style>
 </head>
-<body class="mode-grid">
+<body class="mode-grid view-${defaultMode}" data-pdf-cols="${defaultPdfCols}">
   <header class="topbar">
-    <h1>CATÁLOGO DE INVENTARIO — ${escapeHtml(k.almacen_nombre || k.almacen || '')}</h1>
-    <p>Bloque: ${escapeHtml(k.id_bloque || '')} · Fecha: ${escapeHtml(k.fecha_reporte || '')} · ${escapeHtml(k.alcance_nombre || '')}</p>
+    <div>
+      <h1>
+        <span class="com-only">CATÁLOGO DE PRODUCTOS — ${escapeHtml(tiendaNombre)}</span>
+        <span class="inv-only">INVENTARIO INTERNO — ${escapeHtml(tiendaNombre)}</span>
+      </h1>
+      <p>
+        <span class="com-only">Fecha: ${escapeHtml(k.fecha_reporte || '')}</span>
+        <span class="inv-only">Bloque: ${escapeHtml(k.id_bloque || '')} · Fecha: ${escapeHtml(k.fecha_reporte || '')} · ${escapeHtml(k.alcance_nombre || '')}</span>
+      </p>
+    </div>
+    <div class="topbar-count" id="cat-visible-count">${resumen.length} productos</div>
   </header>
   <section class="controls">
-    <input id="cat-search" type="search" class="search" placeholder="Buscar por código, descripción, marca, familia o zona...">
-    <div class="chips" id="cat-chips">
+    <div class="mode-switch" role="tablist" aria-label="Modo de vista">
+      <button type="button" class="mode-btn ${defaultMode === 'comercial' ? 'is-active' : ''}" data-view="comercial">Catálogo Comercial</button>
+      <button type="button" class="mode-btn ${defaultMode === 'inventario' ? 'is-active' : ''}" data-view="inventario">Inventario Interno</button>
+    </div>
+    <div class="filter-row">
+      <input id="cat-search" type="search" class="search" placeholder="Buscar por código, descripción, marca o familia...">
+      <select id="cat-familia" class="fam-select" aria-label="Filtrar por familia">
+        <option value="ALL">Todas las familias</option>
+        ${famOptionsHtml}
+      </select>
+    </div>
+    <div class="chips inv-only" id="cat-chips">
       <button type="button" class="chip is-active" data-cond="ALL">Todos (${resumen.length})</button>
       <button type="button" class="chip chip-venc" data-cond="VENCIDO">VENCIDO</button>
       <button type="button" class="chip" data-cond="DAÑADO">DAÑADO</button>
@@ -6695,11 +7049,28 @@ function buildCatalogoMovilHtml(report) {
       <button type="button" class="chip" data-cond="CUSTODIA">CUSTODIA</button>
     </div>
     <div class="print-bar">
-      <button type="button" class="pbtn" onclick="printMode('grid')">🖨 PDF Catálogo (4–6 fichas/hoja)</button>
+      <label class="pdf-field" for="cat-pdf-cols">
+        <span>Columnas PDF</span>
+        <select id="cat-pdf-cols" class="pdf-select">
+          <option value="2" ${defaultPdfCols === 2 ? 'selected' : ''}>2 (grande)</option>
+          <option value="3" ${defaultPdfCols === 3 ? 'selected' : ''}>3</option>
+          <option value="4" ${defaultPdfCols === 4 ? 'selected' : ''}>4</option>
+          <option value="5" ${defaultPdfCols === 5 ? 'selected' : ''}>5</option>
+        </select>
+      </label>
+      <label class="pdf-field" for="cat-pdf-orient">
+        <span>Hoja PDF</span>
+        <select id="cat-pdf-orient" class="pdf-select">
+          <option value="portrait" selected>A4 Vertical</option>
+          <option value="landscape">A4 Horizontal</option>
+        </select>
+      </label>
+      <span id="cat-pdf-hint" class="pdf-hint hidden">Sugerencia: usa A4 Horizontal con 5 columnas.</span>
+      <button type="button" class="pbtn" onclick="printMode('grid')">🖨 Imprimir / PDF Catálogo</button>
       <button type="button" class="pbtn pbtn--sec" onclick="printMode('single')">📄 PDF 1 ficha/hoja</button>
     </div>
   </section>
-  <section class="kpis">
+  <section class="kpis inv-only">
     <div class="kpi"><span>Productos</span><strong>${k.productos_contados || 0}</strong></div>
     <div class="kpi"><span>Tomas</span><strong>${k.total_tomas || 0}</strong></div>
     <div class="kpi"><span>Unidades</span><strong>${escapeHtml(formatQty(k.unidades_totales || 0))}</strong></div>
@@ -6708,20 +7079,66 @@ function buildCatalogoMovilHtml(report) {
   <main class="grid" id="cat-grid">${cardsHtml || '<div style="padding:20px;color:#64748B;">Sin productos en el período.</div>'}</main>
   <script>
     (function() {
+      var activeView = '${defaultMode}';
       var activeCond = 'ALL';
+      var activeFam = 'ALL';
       var q = '';
       var cards = Array.prototype.slice.call(document.querySelectorAll('.card'));
+      var countEl = document.getElementById('cat-visible-count');
+      var printPageStyle = document.getElementById('cat-print-page');
+      var colsSel = document.getElementById('cat-pdf-cols');
+      var orientSel = document.getElementById('cat-pdf-orient');
+      var hintEl = document.getElementById('cat-pdf-hint');
+
+      function updatePrintLayout() {
+        var cols = colsSel ? colsSel.value : '4';
+        var orient = orientSel ? orientSel.value : 'portrait';
+        document.documentElement.style.setProperty('--pdf-cols', cols);
+        document.body.setAttribute('data-pdf-cols', cols);
+        if (printPageStyle) {
+          printPageStyle.textContent = '@page { size: A4 ' + orient + '; margin: 7mm; }';
+        }
+        if (hintEl) {
+          hintEl.classList.toggle('hidden', !(cols === '5' && orient === 'portrait'));
+        }
+      }
+
       function applyFilter() {
+        var visible = 0;
         cards.forEach(function(c) {
           var conds = (c.getAttribute('data-conds') || '').split(/\\s+/);
+          var fam = c.getAttribute('data-fam') || '';
           var hay = c.getAttribute('data-search') || '';
-          var okCond = activeCond === 'ALL' || conds.indexOf(activeCond) !== -1;
+          var okCond = activeView === 'comercial' || activeCond === 'ALL' || conds.indexOf(activeCond) !== -1;
+          var okFam = activeFam === 'ALL' || fam === activeFam;
           var okQ = !q || hay.indexOf(q) !== -1;
-          c.classList.toggle('hidden', !(okCond && okQ));
+          var show = okCond && okFam && okQ;
+          c.classList.toggle('hidden', !show);
+          if (show) visible++;
         });
+        if (countEl) {
+          countEl.textContent = visible + (visible === 1 ? ' producto' : ' productos');
+        }
       }
+
+      Array.prototype.slice.call(document.querySelectorAll('[data-view]')).forEach(function(btn) {
+        btn.addEventListener('click', function() {
+          activeView = btn.getAttribute('data-view');
+          document.body.classList.toggle('view-comercial', activeView === 'comercial');
+          document.body.classList.toggle('view-inventario', activeView === 'inventario');
+          Array.prototype.slice.call(document.querySelectorAll('[data-view]')).forEach(function(b) {
+            b.classList.toggle('is-active', b === btn);
+          });
+          applyFilter();
+        });
+      });
+
       document.getElementById('cat-search').addEventListener('input', function(e) {
         q = String(e.target.value || '').trim().toLowerCase();
+        applyFilter();
+      });
+      document.getElementById('cat-familia').addEventListener('change', function(e) {
+        activeFam = String(e.target.value || 'ALL');
         applyFilter();
       });
       document.getElementById('cat-chips').addEventListener('click', function(e) {
@@ -6733,7 +7150,11 @@ function buildCatalogoMovilHtml(report) {
         });
         applyFilter();
       });
+      if (colsSel) colsSel.addEventListener('change', updatePrintLayout);
+      if (orientSel) orientSel.addEventListener('change', updatePrintLayout);
+
       window.printMode = function(mode) {
+        updatePrintLayout();
         if (mode === 'single') {
           var visible = cards.filter(function(c) { return !c.classList.contains('hidden'); }).length;
           if (visible > 40 && !window.confirm('Se imprimirán ' + visible + ' páginas (1 ficha por hoja). ¿Continuar?')) {
@@ -6747,28 +7168,34 @@ function buildCatalogoMovilHtml(report) {
         }
         setTimeout(function() { window.print(); }, 150);
       };
+
+      updatePrintLayout();
+      applyFilter();
     })();
   <\/script>
 </body>
 </html>`;
 }
 
-async function openCatalogoMovilTab() {
+async function openCatalogoMovilTab(defaultMode = 'inventario') {
   if (!state.session || state.informe.exporting) return;
   showInformeError('', false);
+
+  const isComercial = defaultMode === 'comercial';
+  const busyBtnId = isComercial ? 'btn-export-catalogo-comercial' : 'btn-export-catalogo-open';
 
   let tab = null;
   try { tab = window.open('', '_blank'); } catch (_) { tab = null; }
   if (tab && tab.document) {
     tab.document.open();
-    tab.document.write('<!DOCTYPE html><html lang="es-PE"><head><meta charset="UTF-8"><title>Cargando catálogo...</title></head><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;color:#0F172A;">Cargando Catálogo Móvil / Fichas...</body></html>');
+    tab.document.write('<!DOCTYPE html><html lang="es-PE"><head><meta charset="UTF-8"><title>Cargando catálogo...</title></head><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;color:#0F172A;">Cargando ' + (isComercial ? 'Catálogo Comercial' : 'Catálogo Inventario') + '...</body></html>');
     tab.document.close();
   }
 
   const params = getInformeParams();
   let reportData = (state.informe.data && state.informe.dataKey === params.key) ? state.informe.data : null;
   if (!reportData) {
-    setInformeExportButtonsBusy(true, 'btn-export-catalogo-open', '⏳ Cargando catálogo...');
+    setInformeExportButtonsBusy(true, busyBtnId, '⏳ Cargando catálogo...');
     try { reportData = await loadInformePreview(); } finally { setInformeExportButtonsBusy(false); }
   }
   if (!reportData) {
@@ -6777,18 +7204,21 @@ async function openCatalogoMovilTab() {
     return;
   }
 
-  const html = buildCatalogoMovilHtml(reportData);
+  const html = buildCatalogoMovilHtml(reportData, {
+    defaultMode: isComercial ? 'comercial' : 'inventario',
+    defaultPdfCols: isComercial ? 4 : 3
+  });
   if (tab && !tab.closed && tab.document) {
     tab.document.open();
     tab.document.write(html);
     tab.document.close();
-    showToast('✓ Catálogo Móvil abierto en pestaña nueva.');
+    showToast(isComercial ? '✓ Catálogo Comercial abierto en pestaña nueva.' : '✓ Catálogo Inventario abierto en pestaña nueva.');
   } else {
-    showInformeError('Tu navegador bloqueó la pestaña nueva. Usa "Descargar HTML autónomo (WhatsApp)".', false);
+    showInformeError('Tu navegador bloqueó la pestaña nueva. Usa "Descargar HTML (WhatsApp)".', false);
   }
 }
 
-async function downloadCatalogoMovilHtml() {
+async function downloadCatalogoMovilHtml(defaultMode = 'comercial') {
   if (!state.session || state.informe.exporting) return;
   showInformeError('', false);
   const params = getInformeParams();
@@ -6801,8 +7231,11 @@ async function downloadCatalogoMovilHtml() {
     showInformeError('No se pudo cargar el catálogo para descargar.', false);
     return;
   }
-  const html = buildCatalogoMovilHtml(reportData);
-  const filename = (reportData.filename_base || ('Catalogo_Inventario_' + params.fecha)) + '.html';
+  const html = buildCatalogoMovilHtml(reportData, {
+    defaultMode: defaultMode === 'inventario' ? 'inventario' : 'comercial',
+    defaultPdfCols: 4
+  });
+  const filename = (reportData.filename_base || ('Catalogo_Productos_' + params.fecha)) + '.html';
   triggerBlobDownload(new Blob([html], { type: 'text/html;charset=utf-8' }), filename);
   playBeep('success');
   showToast('✓ Catálogo HTML descargado: ' + filename);
@@ -7180,8 +7613,12 @@ function bindEvents() {
   document.getElementById('btn-export-compacto-xlsx').addEventListener('click', () => exportInformeXlsx('compacto'));
   document.getElementById('btn-export-compacto-pdf').addEventListener('click', () => exportInformePdfPrint('compacto'));
   document.getElementById('btn-export-csv-compacto').addEventListener('click', exportInformeCsv);
-  document.getElementById('btn-export-catalogo-open').addEventListener('click', openCatalogoMovilTab);
-  document.getElementById('btn-export-catalogo-html').addEventListener('click', downloadCatalogoMovilHtml);
+  const btnCatComercial = document.getElementById('btn-export-catalogo-comercial');
+  if (btnCatComercial) {
+    btnCatComercial.addEventListener('click', () => openCatalogoMovilTab('comercial'));
+  }
+  document.getElementById('btn-export-catalogo-open').addEventListener('click', () => openCatalogoMovilTab('inventario'));
+  document.getElementById('btn-export-catalogo-html').addEventListener('click', () => downloadCatalogoMovilHtml('comercial'));
 
   document.getElementById('btn-save-perfil-alias').addEventListener('click', () => {
     const val = document.getElementById('input-perfil-alias').value.trim();
@@ -7775,6 +8212,13 @@ function bindEvents() {
   document.getElementById('btn-sincod-photo').addEventListener('click', () => triggerCamera({ mode: 'sincod' }));
   document.getElementById('btn-sincod-submit').addEventListener('click', submitSinCodigo);
 
+  document.getElementById('btn-modal-foto-edit').addEventListener('click', startEditExistingPhoto);
+  document.getElementById('btn-modal-foto-cancel-edit').addEventListener('click', cancelPhotoEditor);
+  document.getElementById('btn-modal-foto-save-edit').addEventListener('click', savePhotoEditorChanges);
+  document.getElementById('btn-foto-rot-left').addEventListener('click', () => rotatePhotoEditor(-90));
+  document.getElementById('btn-foto-rot-right').addEventListener('click', () => rotatePhotoEditor(90));
+  document.getElementById('btn-foto-rot-180').addEventListener('click', () => rotatePhotoEditor(180));
+  document.getElementById('btn-foto-fit-toggle').addEventListener('click', togglePhotoEditorFit);
   document.getElementById('btn-modal-foto-replace').addEventListener('click', () => {
     const code = state.modalFotoCodigo;
     closeModal('modal-foto');

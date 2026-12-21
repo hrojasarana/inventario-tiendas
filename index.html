@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=13">
+  <link rel="stylesheet" href="./styles.css?v=14">
 </head>
 
 <body>
@@ -510,13 +510,29 @@
         <h2 id="modal-foto-title" class="modal-title truncate">Foto del producto</h2>
         <button type="button" data-close-modal="modal-foto" class="btn-close-panel">×</button>
       </div>
-      <div class="photo-frame">
+      <div class="photo-frame photo-frame--editor">
         <img id="modal-foto-img" alt="Foto catálogo">
+        <canvas id="modal-foto-canvas" width="800" height="800" class="hidden"></canvas>
+        <div id="modal-foto-status" class="photo-editor-status hidden">Cargando original...</div>
       </div>
-      <div class="modal-actions">
+      <div id="modal-foto-editor-controls" class="photo-editor-controls hidden">
+        <div class="photo-editor-row">
+          <button type="button" id="btn-foto-rot-left" class="btn-photo-tool">↺ -90°</button>
+          <button type="button" id="btn-foto-rot-right" class="btn-photo-tool">↻ +90°</button>
+          <button type="button" id="btn-foto-rot-180" class="btn-photo-tool">180°</button>
+        </div>
+        <button type="button" id="btn-foto-fit-toggle" class="btn-photo-fit">
+          Ajustar completa (sin recortar)
+        </button>
+      </div>
+      <div id="modal-foto-view-actions" class="modal-actions modal-actions--foto">
         <button type="button" data-close-modal="modal-foto" class="btn-modal-secondary">Cerrar</button>
-        <button type="button" id="btn-modal-foto-replace" class="btn-modal-primary btn-modal-accent">📷
-          Reemplazar</button>
+        <button type="button" id="btn-modal-foto-edit" class="btn-modal-secondary btn-modal-foto-edit">↺ Girar / Editar</button>
+        <button type="button" id="btn-modal-foto-replace" class="btn-modal-primary btn-modal-accent">📷 Reemplazar</button>
+      </div>
+      <div id="modal-foto-edit-actions" class="modal-actions hidden">
+        <button type="button" id="btn-modal-foto-cancel-edit" class="btn-modal-secondary">Cancelar</button>
+        <button type="button" id="btn-modal-foto-save-edit" class="btn-modal-primary btn-modal-ok">Guardar foto corregida</button>
       </div>
     </div>
   </div>
@@ -807,11 +823,14 @@
       </div>
 
       <div id="informe-actions-catalogo" class="report-export-actions hidden">
+        <button type="button" id="btn-export-catalogo-comercial" class="btn-report-export btn-report-comercial">
+          🛍 Abrir Catálogo Comercial
+        </button>
         <button type="button" id="btn-export-catalogo-open" class="btn-report-export btn-report-catalogo">
           📱 Abrir Catálogo (Celular / Fichas)
         </button>
         <button type="button" id="btn-export-catalogo-html" class="btn-report-export btn-report-csv">
-          ⬇ Descargar HTML autónomo (WhatsApp)
+          ⬇ Descargar HTML (WhatsApp)
         </button>
       </div>
     </div>
@@ -839,7 +858,7 @@
     </div>
   </div>
 
-  <script src="./app.js?v=13"></script>
+  <script src="./app.js?v=14"></script>
 </body>
 
 </html>

@@ -1,0 +1,47 @@
+[33mcommit fbab7fabd397e6047c0acda5ad1a812baca81ebf[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m, [m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m)[m
+Author: Harold <hrojasarana@gmail.com>
+Date:   Mon Dec 21 18:20:18 2026 -0500
+
+    Editor/rotar foto, modo Catalogo Comercial 2 lineas y selector columnas PDF
+
+ app.js     |  54 [32m+++++[m[31m------[m
+ index.html | 316 [32m++++++++++++++++++++++[m[31m---------------------------------------[m
+ styles.css |  88 [32m++++++++++++++++[m[31m-[m
+ sw.js      |   8 [32m+[m[31m-[m
+ 4 files changed, 230 insertions(+), 236 deletions(-)
+
+[33mcommit 874cac3cd40417feb23d02be0bef2cdebe1dba3e[m
+Author: Harold <hrojasarana@gmail.com>
+Date:   Mon Dec 21 17:56:52 2026 -0500
+
+    VENCIDO, editar/dividir/anular, 3 informes y miniaturas 1:1
+
+ app.js     | 1010 [32m++++++++++++++++++++++++++++++++++++++++++++++[m[31m--------------[m
+ index.html |  173 [32m++++++++++[m[31m-[m
+ styles.css |  219 [32m++++++++++++[m[31m-[m
+ sw.js      |    8 [32m+[m[31m-[m
+ 4 files changed, 1138 insertions(+), 272 deletions(-)
+
+[33mcommit 223c5480e2fedf176b0b0fd31f3a1562e58b76d2[m
+Author: Harold <hrojasarana@gmail.com>
+Date:   Mon Dec 21 17:33:29 2026 -0500
+
+    PDF en nueva pestana con foto/precio, boton Solo anular, Sincronizar completo y foto en ultimos 3
+
+ app.js     | 949 [32m++++++++++++++++++++++++++++++++++++++++++++[m[31m-----------------[m
+ index.html |  22 [32m+[m[31m-[m
+ styles.css | 189 [32m++++++++++[m[31m--[m
+ sw.js      |   8 [32m+[m[31m-[m
+ 4 files changed, 864 insertions(+), 304 deletions(-)
+
+[33mcommit 3cad2c0e5afe55c53c1fbdc587985076f889982a[m
+Author: Harold <hrojasarana@gmail.com>
+Date:   Mon Dec 21 15:43:53 2026 -0500
+
+    v11 precio por tienda en panel/sheet, descartar cola sin bloque
+
+ app.js     | 676 [32m++++++++++++++++++++++++++++++++++++++++++++++++++++++++++[m[31m---[m
+ index.html |  67 [32m+++++[m[31m-[m
+ styles.css | 251 [32m+++++++++++++++++++++[m[31m--[m
+ sw.js      |   8 [32m+[m[31m-[m
+ 4 files changed, 947 insertions(+), 55 deletions(-)
