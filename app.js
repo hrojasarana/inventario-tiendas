@@ -1,14 +1,15 @@
 /* ============================================================================
- * INVENTARIO IA — PWA MÓVIL DE ALTA DENSIDAD (V3)
+ * INVENTARIO IA — PWA RESPONSIVE DE ALTA DENSIDAD (v5)
  * Conectada a backend/Code.gs (Google Apps Script Web App)
  *
  * - POST con Content-Type: text/plain;charset=utf-8 y JSON.stringify(...)
- * - Tabla ERP compacta (7-10 filas visibles): Producto | Sist. | Cont. + cámara
+ * - Offline-safe con styles.css puro (sin CDN externos)
+ * - Responsive: Split-Screen 60/40 en PC (>= 900px) y Bottom Sheet en móvil (< 900px)
+ * - Teclado diferenciado: físico auto-enfocado en PC / keypad 123 con inputmode="none" en móvil
  * - Voz híbrida: Web Speech API local (<0.2s) + respaldo IA Gemini (16kbps mono)
- * - Buscador ferretero estricto (AND -> N-1) con normalizarFerreteria()
- * - Colaboración en vivo: resumen_bloque (cada 60s) + log_producto en segundo plano
- * - Guardado optimista cero esperas (registrar_conteo + client_tx_id en localStorage)
- * - Identidad de dispositivo: device_id (DEV-XXXXXX), device_alias, device_info
+ * - Buscador ferretero estricto (AND -> N-1) + entrada "cantidad + producto" + debounce 90ms
+ * - IndexedDB separado: catalogo_cache vs acumulado_cache (cero reescrituras de ~1,700 ítems)
+ * - Idempotencia estricta por client_tx_id en inv_ia_tx_queue
  * ============================================================================ */
 
 'use strict';
@@ -20,7 +21,9 @@ const CONFIG = {
   PHOTO_MAX_SIDE: 1024,
   PHOTO_QUALITY: 0.72,
   TOAST_MS: 4000,
-  RESUMEN_INTERVAL_MS: 60000
+  RESUMEN_INTERVAL_MS: 60000,
+  SEARCH_DEBOUNCE_MS: 90,
+  DESKTOP_QUERY: '(min-width: 900px)'
 };
 
 const STORAGE_KEYS = {
@@ -44,6 +47,8 @@ const IDB_CONFIG = {
  * 1. ESTADO GLOBAL
  * ============================================================================ */
 
+const desktopMql = window.matchMedia(CONFIG.DESKTOP_QUERY);
+
 const state = {
   apiUrl: '',
   session: null, // { pin, usuario, almacen, rol, color_hex, ver_stock, bloque_activo }
@@ -65,16 +70,21 @@ const state = {
   activeFilter: 'todos', // 'todos' | 'pendientes' | 'contados'
 
   // Estado de búsqueda en tabla principal
+  searchRaw: '',
   searchQuery: '',
   searchExactCode: null,
+  ignoreTypedQtyPrefix: false,
   includeAllMaestro: false,
   resultLimit: 10,
-  // Cantidad detectada por voz Todo-en-Uno (para botón rápido en fila)
-  voicePending: null, // { quantity, calculo, condicion, audioTexto }
+  searchDebounceTimer: null,
+  lastSearchInputAt: 0,
+  lastFilterCounts: { todos: 0, contados: 0, pendientes: 0 },
+
+  // Cantidad detectada por voz Todo-en-Uno o escrita como "15 fierro 1/2"
+  voicePending: null, // { quantity, calculo, condicion, audioTexto, fromTypedSearch? }
 
   // Colas persistentes (txQueue en localStorage; fotos/sinCodigo en IndexedDB)
   txQueue: [],
-  txUploading: 0,
   txFailed: false,
   lastTxError: '',
   offlineFotos: [],
@@ -82,9 +92,11 @@ const state = {
   isSyncingTx: false,
   isOnline: navigator.onLine,
 
-  // Paso 2 (Producto fijado)
-  pinned: null, // { item, ronda, ubicacionesRonda1, condicion, partials: [{id, value, formula}], draft: '', decWarning: '', audioTexto: '', logData: null, logExpanded: false }
-  keypadOpen: false,
+  // Responsive + Producto seleccionado (Panel derecho en PC / Bottom Sheet en celular)
+  isDesktop: desktopMql.matches,
+  keypadOpen: !desktopMql.matches,
+  keypadUserToggled: false,
+  pinned: null, // { item, ronda, ubicacionesRonda1, condicion, expr: '', decWarning: '', audioTexto: '', logData: null, logLoading: false }
 
   // Motor de voz híbrido
   speechSupported: Boolean(window.SpeechRecognition || window.webkitSpeechRecognition),
@@ -291,7 +303,7 @@ function roundNum(num, dec = 4) {
 
 function formatQty(num) {
   const n = roundNum(num, 4);
-  return Number.isInteger(n) ? String(n) : String(n);
+  return String(n);
 }
 
 function escapeHtml(str) {
@@ -306,8 +318,8 @@ function escapeHtml(str) {
 function getStoreMeta(almacen, rol) {
   if (rol === 'SUPERVISOR') {
     return {
-      headerClass: 'bg-slate-900',
-      themeColor: '#0f172a',
+      themeKey: 'sup',
+      themeColor: '#0F172A',
       label: almacen === 'TIENDA_2_FERRETERIA'
         ? 'SUP · TIENDA 2'
         : (almacen === 'TIENDA_4_PERFILES' ? 'SUP · TIENDA 4' : 'SUPERVISOR')
@@ -315,20 +327,20 @@ function getStoreMeta(almacen, rol) {
   }
   if (almacen === 'TIENDA_4_PERFILES') {
     return {
-      headerClass: 'bg-amber-600',
-      themeColor: '#d97706',
+      themeKey: 't4',
+      themeColor: '#B45309',
       label: 'TIENDA 4 PERFILES'
     };
   }
   return {
-    headerClass: 'bg-blue-700',
-    themeColor: '#1d4ed8',
+    themeKey: 't2',
+    themeColor: '#1D4ED8',
     label: 'TIENDA 2 FERRETERÍA'
   };
 }
 
 /* ============================================================================
- * 3. NORMALIZACIÓN FERRETERA Y PARSER LOCAL DE VOZ (< 0.2s)
+ * 3. NORMALIZACIÓN FERRETERA, EVALUADOR SEGURO Y PARSER DE VOZ / TEXTO
  * ============================================================================ */
 
 const CONECTORES_FERRETERIA = new Set([
@@ -338,6 +350,13 @@ const CONECTORES_FERRETERIA = new Set([
 const SINGULAR_EXCEPCIONES = new Set([
   'mts', 'cms', 'mms', 'kgs', 'gls', 'lbs', 'pcs', 'und', 'pza',
   'gris', 'plus', 'gas', 'mas', 'dos', 'tres', 'seis', 'siete', 'diez', 'acero', 'fierro'
+]);
+
+const UNIDADES_PREFIJO_BUSQUEDA = new Set([
+  'mm', 'cm', 'm', 'mt', 'mts', 'metro', 'metros', 'kg', 'kgs', 'kilo', 'kilos',
+  'g', 'gr', 'grs', 'lb', 'lbs', 'gl', 'gls', 'galon', 'galones', 'lt', 'lts', 'litro', 'litros',
+  'ml', 'w', 'kw', 'watt', 'watts', 'v', 'voltios', 'amp', 'hp', 'awg', 'pulg', 'pulgada', 'pulgadas',
+  'dientes', 'hilos', 'vias', 'polos'
 ]);
 
 function singularizarSimple(palabra) {
@@ -406,10 +425,10 @@ function esTokenMedida(tk) {
 }
 
 /**
- * Evaluador aritmético seguro (sin eval) para cálculos hablados: +, -, *, /
+ * Evaluador aritmético seguro (sin eval) para cálculos escritos o hablados: +, -, *, /
  */
 function evaluarExpresionSegura(expr) {
-  const limpia = String(expr || '').replace(/\s+/g, '');
+  const limpia = String(expr || '').replace(/×/g, '*').replace(/\s+/g, '');
   if (!limpia || !/^[0-9+\-*/().]+$/.test(limpia)) return null;
   let pos = 0;
 
@@ -447,14 +466,61 @@ function evaluarExpresionSegura(expr) {
       return v;
     }
     const start = pos;
-    while (pos < limpia.length && /[0-9.]/.test(limpia[pos])) pos++;
-    if (start === pos) return NaN;
+    let dots = 0;
+    while (pos < limpia.length && /[0-9.]/.test(limpia[pos])) {
+      if (limpia[pos] === '.') dots++;
+      pos++;
+    }
+    if (start === pos || dots > 1) return NaN;
     return Number(limpia.slice(start, pos));
   }
 
   const res = parseExpr();
   if (pos !== limpia.length || !isFinite(res)) return null;
   return roundNum(res, 4);
+}
+
+/**
+ * Extrae "cantidad + producto" escrito en la barra de búsqueda (ej. "15 fierro 1/2", "5*12+4 tubo 3/4")
+ * sin confundir medidas ferreteras iniciales ("1/2 tubo", "1 1/2 codo", "2x14 cable", "18w foco", "#16 alambre").
+ */
+function parseTypedSearchWithQty(rawText) {
+  const s = String(rawText || '').trim();
+  if (!s) return { query: '', qty: null, formula: '' };
+
+  // No extraer si inicia con fracción, fracción mixta, medida AxB, calibre #N o número pegado a unidad
+  if (
+    /^\d+\/\d+/.test(s) ||
+    /^\d+\s+\d+\/\d+/.test(s) ||
+    /^\d+(?:\.\d+)?\s*[x×]\s*\d+/i.test(s) ||
+    /^#\s*\d+/.test(s) ||
+    /^\d+(?:\.\d+)?\s*(?:"|''|″|mm|cm|mts?|kg|kilos?|grs?|lbs?|gls?|lts?|ml|w|kw|v|amp|hp|awg|pulg(?:adas?)?)\b/i.test(s)
+  ) {
+    return { query: s, qty: null, formula: '' };
+  }
+
+  const m = s.match(/^(\d+(?:\.\d+)?(?:\s*[+*×\-]\s*\d+(?:\.\d+)?)*)\s+(.+)$/);
+  if (!m) return { query: s, qty: null, formula: '' };
+
+  const exprRaw = m[1].replace(/×/g, '*').replace(/\s+/g, '');
+  const rest = m[2].trim();
+
+  // El resto debe contener al menos una letra de producto y no empezar con unidad suelta ("15 mm llave")
+  if (!/[a-zA-ZáéíóúñÁÉÍÓÚÑ]/.test(rest)) {
+    return { query: s, qty: null, formula: '' };
+  }
+  const firstWord = rest.split(/\s+/)[0].toLowerCase().replace(/[^a-z0-9/]/g, '');
+  if (UNIDADES_PREFIJO_BUSQUEDA.has(firstWord) || /^\d+\/\d+$/.test(firstWord)) {
+    return { query: s, qty: null, formula: '' };
+  }
+
+  const val = evaluarExpresionSegura(exprRaw);
+  if (val === null || val <= 0) {
+    return { query: s, qty: null, formula: '' };
+  }
+
+  const formula = /[+\-*]/.test(exprRaw) ? exprRaw : '';
+  return { query: rest, qty: val, formula };
 }
 
 const NUM_PALABRAS = {
@@ -471,7 +537,6 @@ const NUM_PALABRAS = {
 };
 
 function reemplazarNumerosHablados(textoSinTildes) {
-  // Proteger frases de medidas antes de convertir números hablados
   const protectedMap = [];
   let s = textoSinTildes.replace(
     /\b(?:uno\s+y\s+medi[ao]|dos\s+y\s+medi[ao]|tres\s+cuartos?|un\s+cuarto|un\s+octavo|tres\s+octavos?|cinco\s+octavos?|siete\s+octavos?|medi[ao]\s+pulgada)\b/g,
@@ -489,9 +554,7 @@ function reemplazarNumerosHablados(textoSinTildes) {
   while (i < words.length) {
     const w = words[i];
     if (NUM_PALABRAS[w] !== undefined) {
-      // No convertir "un" / "una" si le sigue una palabra de producto que no es número ni operador
       if ((w === 'un' || w === 'una') && i > 0 && !['mas', 'menos', 'por', 'hay', 'son', 'tengo', 'quedan'].includes(words[i - 1])) {
-        // Solo convertir si está al inicio o seguido de operador
         out.push(w);
         i++;
         continue;
@@ -534,7 +597,6 @@ function reemplazarNumerosHablados(textoSinTildes) {
 
 /**
  * Parser local ultrarrápido (<0.2s) para Web Speech API.
- * Extrae: intencion, codigo_explicitado, cantidad, calculo, condicion, zona, busqueda.
  * REGLA CRÍTICA: Jamás toma fracciones o medidas (1/2, 3/4, 2x4, #16, 42.5kg) como cantidad.
  */
 function parsearVozLocal(textoRaw, hayProductoFijado = false) {
@@ -550,7 +612,6 @@ function parsearVozLocal(textoRaw, hayProductoFijado = false) {
     return { intencion: 'CONTAR_PRODUCTO', codigo_explicitado: null, cantidad: null, calculo: '', condicion: 'BUENO', zona: null, busqueda: '' };
   }
 
-  // 1. Comandos puros
   if (/^(confirmar|guardar|listo|conforme|ok|grabar)$/.test(s)) {
     return { intencion: 'CONFIRMAR', codigo_explicitado: null, cantidad: null, calculo: '', condicion: 'BUENO', zona: null, busqueda: '' };
   }
@@ -558,7 +619,6 @@ function parsearVozLocal(textoRaw, hayProductoFijado = false) {
     return { intencion: 'BORRAR_ULTIMO', codigo_explicitado: null, cantidad: null, calculo: '', condicion: 'BUENO', zona: null, busqueda: '' };
   }
 
-  // 2. Detectar zona mencionada ("en patio", "en mostrador", "en altillo", "en exhibicion", "en almacen")
   let zonaDetectada = null;
   const zMatch = s.match(/\b(?:en\s+(?:el\s+|la\s+)?|zona\s+)(patio|mostrador|altillo|exhibicion|almacen|fondo|mezanine)\b/);
   if (zMatch) {
@@ -575,7 +635,6 @@ function parsearVozLocal(textoRaw, hayProductoFijado = false) {
     s = s.replace(zMatch[0], ' ').replace(/\s+/g, ' ').trim();
   }
 
-  // 3. Detectar condición
   let condicion = 'BUENO';
   if (/\b(danado|fraguado|roto|malogrado|oxidado|abollado|quebrado)\b/.test(s)) {
     condicion = 'DAÑADO';
@@ -588,7 +647,6 @@ function parsearVozLocal(textoRaw, hayProductoFijado = false) {
     s = s.replace(/\b(custodia|vendido|separado|apartado)s?\b/g, ' ');
   }
 
-  // 4. Código explicitado ("código 004512")
   let codigoExp = null;
   const codMatch = s.match(/\bcodigo\s+([a-z0-9\-]+)\b/);
   if (codMatch) {
@@ -596,10 +654,8 @@ function parsearVozLocal(textoRaw, hayProductoFijado = false) {
     s = s.replace(codMatch[0], ' ').replace(/\s+/g, ' ').trim();
   }
 
-  // 5. Convertir números hablados a dígitos sin tocar fracciones de medidas
   s = reemplazarNumerosHablados(s);
 
-  // 6. Proteger medidas ferreteras (1/2, 3/4, 2x14, #16, 42.5kg, 100mts, 18w, 220v, etc.)
   const medidasProtegidas = [];
   const protect = (m) => {
     const key = `__M${medidasProtegidas.length}__`;
@@ -615,8 +671,6 @@ function parsearVozLocal(textoRaw, hayProductoFijado = false) {
     .replace(/(?:#|numero\s+|nro\.?\s+|num\.?\s+)\s*\d+\b/g, protect)
     .replace(/\b\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?(?:\s*[x×]\s*\d+(?:\.\d+)?)?\b/g, protect);
 
-  // Si hay texto de producto antes de "2 por 14" (medida de cable/tubo), protegerlo como medida
-  // En cambio, "5 por 14" al inicio o en modo cantidad/operación es cálculo multiplicativo
   let intencion = 'CONTAR_PRODUCTO';
   if (/^(?:mas|agrega|agregar|sumale|sumar)\b/.test(s)) {
     intencion = 'SUMAR';
@@ -629,21 +683,17 @@ function parsearVozLocal(textoRaw, hayProductoFijado = false) {
     s = s.replace(/^(?:solo\s+hay|en\s+realidad\s+son|corrige\s+a|reemplaza\s+por|no\s+son)\s*/, '');
   }
 
-  // Normalizar operadores hablados en expresiones aritméticas
-  // Ej: "5 filas de 14 tubos mas 6" -> extraer expresión al inicio o al final
   const exprRegexStart = /^(\d+(?:\.\d+)?(?:\s*(?:por|filas?\s+de|paquetes?\s+de|cajas?\s+de|\*|mas|\+|menos|\-)\s*\d+(?:\.\d+)?)*)\b/;
   const exprRegexEnd = /\b(\d+(?:\.\d+)?(?:\s*(?:por|\*|mas|\+|menos|\-)\s*\d+(?:\.\d+)?)*)$/;
 
   let rawExpr = null;
   let rest = s;
 
-  // Intentar primero al inicio (ej. "356 cintas __M0__", "5 por 14 mas 6 tubos")
   const mStart = s.match(exprRegexStart);
   if (mStart) {
     rawExpr = mStart[1];
     rest = s.slice(mStart[0].length).trim();
   } else {
-    // Intentar al final (ej. "cinta aislante __M0__ 25", "tubo __M0__ 5 por 14 mas 6")
     const mEnd = s.match(exprRegexEnd);
     if (mEnd) {
       rawExpr = mEnd[1];
@@ -670,7 +720,6 @@ function parsearVozLocal(textoRaw, hayProductoFijado = false) {
     }
   }
 
-  // Si además quedó "mas N" o "menos N" al final del resto (ej. "5 filas de 14 tubos mas 6")
   if (cantidad !== null && rest) {
     const tailOp = rest.match(/\b(mas|menos)\s+(\d+(?:\.\d+)?)$/);
     if (tailOp) {
@@ -687,19 +736,16 @@ function parsearVozLocal(textoRaw, hayProductoFijado = false) {
     }
   }
 
-  // Restaurar medidas protegidas en el texto de búsqueda
   let busquedaRest = rest;
   medidasProtegidas.forEach((orig, idx) => {
     busquedaRest = busquedaRest.replace(`__M${idx}__`, orig);
   });
 
-  // Quitar palabras de relleno de cantidad al inicio ("unidades de", "rollos de", "bolsas de", etc.)
   busquedaRest = busquedaRest
     .replace(/^(?:unidades|unidad|piezas|pieza|bolsas|bolsa|rollos|rollo|cajas|caja|paquetes|paquete|hay|son|tengo)\s+(?:de\s+)?/, '')
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Si hay producto fijado y no mencionó producto nuevo, pero dijo solo cantidad
   if (hayProductoFijado && !busquedaRest && !codigoExp && cantidad !== null && intencion === 'CONTAR_PRODUCTO') {
     intencion = 'SUMAR';
   }
@@ -766,7 +812,7 @@ async function callGasApi(action, extraPayload = {}, overridePin = null, overrid
 }
 
 /* ============================================================================
- * 5. INDEXACIÓN Y BUSCADOR ESTRICTO (AND -> N-1, MEDIDA EXACTA, 2 NIVELES)
+ * 5. INDEXACIÓN PRE-CALCULADA (_norm) Y ESCANEO UNIFICADO DE CATÁLOGO + CONTEOS
  * ============================================================================ */
 
 function indexCatalog(catalogoRaw) {
@@ -779,8 +825,8 @@ function indexCatalog(catalogoRaw) {
     const normM = normalizarFerreteria(raw.m);
     const normF = normalizarFerreteria(raw.f);
     const normC = String(raw.c || '').trim().toLowerCase();
-    const fullText = (normC + ' ' + normD + ' ' + normM + ' ' + normF).trim();
-    const words = fullText.split(' ').filter(Boolean);
+    const normFull = (normC + ' ' + normD + ' ' + normM + ' ' + normF).trim();
+    const words = normFull.split(' ').filter(Boolean);
     const descWords = normD.split(' ').filter(Boolean);
 
     const item = {
@@ -798,11 +844,11 @@ function indexCatalog(catalogoRaw) {
       ss: raw.ss !== undefined ? Number(raw.ss) : undefined,
       s2: raw.s2 !== undefined ? Number(raw.s2) : undefined,
       s4: raw.s4 !== undefined ? Number(raw.s4) : undefined,
+      _norm: normFull,
       _normC: normC,
       _normD: normD,
       _normM: normM,
       _normF: normF,
-      _full: fullText,
       _words: words,
       _wordSet: new Set(words),
       _descWords: descWords
@@ -869,7 +915,6 @@ function evaluateCatalogItem(item, normQuery, rawCleanCode, tokens, familiaActiv
   const allMatched = exactCode || matchedCount === tokens.length;
   const relaxedEligible = tokens.length <= 1 ? matchedCount >= 1 : matchedCount >= tokens.length - 1;
 
-  // Prioridades: inicio de frase, coincidencia exacta de medida, familia activa, st === 1
   if (normQuery && item._normD.startsWith(normQuery)) {
     score += 520;
   } else if (tokens[0] && item._normD.startsWith(tokens[0])) {
@@ -932,15 +977,11 @@ function getPendingByCode() {
   return byCode;
 }
 
-function passesQuickFilter(item, filterMode) {
-  if (filterMode === 'todos') return true;
-  const serverEntry = state.acumuladoMap[item.c];
-  const hasConfirmed = Boolean(serverEntry && Number(serverEntry.n) > 0);
-  if (filterMode === 'contados') return hasConfirmed;
-  if (filterMode === 'pendientes') return !hasConfirmed;
-  return true;
-}
-
+/**
+ * Escaneo unificado en una sola pasada sobre state.catalogo:
+ * Calcula simultáneamente los contadores confirmados (Todos / Pendientes / Ya contados)
+ * y los resultados filtrados de la vista actual.
+ */
 function queryCatalogView() {
   const includeAll = state.includeAllMaestro;
   const filterMode = state.activeFilter;
@@ -948,65 +989,92 @@ function queryCatalogView() {
   const query = state.searchQuery.trim();
   const exactCode = state.searchExactCode;
 
-  // 1. Código exacto explicitado por voz
-  if (exactCode) {
-    const clean = String(exactCode).replace(/\s+/g, '').trim();
-    const direct = state.catalogoMap.get(clean);
-    if (direct) {
-      return {
-        results: [direct],
-        totalMatches: 1,
-        hiddenMaestroCount: 0,
-        isRelaxed: false,
-        topExact: true
-      };
-    }
-  }
+  let todos = 0;
+  let contados = 0;
 
-  // 2. Sin texto de búsqueda: listar universo activo (familia + Nivel 1 o Maestro + filtro chip)
-  if (!query) {
-    const list = [];
-    let hiddenMaestro = 0;
-    for (let i = 0; i < state.catalogo.length; i++) {
-      const it = state.catalogo[i];
-      if (fam !== 'TODAS' && it.f !== fam) continue;
-      if (!passesQuickFilter(it, filterMode)) continue;
-      if (includeAll || it.st === 1) list.push(it);
-      else hiddenMaestro++;
-    }
-    return {
-      results: list.slice(0, state.resultLimit),
-      totalMatches: list.length,
-      hiddenMaestroCount: hiddenMaestro,
-      isRelaxed: false,
-      topExact: false
-    };
-  }
+  const directExact = exactCode
+    ? state.catalogoMap.get(String(exactCode).replace(/\s+/g, '').trim())
+    : null;
 
-  // 3. Búsqueda por texto/voz con normalizarFerreteria + AND estricto (relajado a N-1 solo si AND == 0)
-  const rawCleanCode = query.replace(/\s+/g, '').toLowerCase();
-  const normQuery = normalizarFerreteria(query);
-  const tokens = Array.from(new Set((normQuery || rawCleanCode).split(' ').filter(Boolean)));
+  const hasSearch = Boolean(query) && !directExact;
+  const rawCleanCode = hasSearch ? query.replace(/\s+/g, '').toLowerCase() : '';
+  const normQuery = hasSearch ? normalizarFerreteria(query) : '';
+  const tokens = hasSearch ? Array.from(new Set((normQuery || rawCleanCode).split(' ').filter(Boolean))) : [];
 
+  const plainList = [];
   const strictPool = [];
   const relaxedPool = [];
+  let hiddenMaestro = 0;
   let hiddenStrict = 0;
   let hiddenRelaxed = 0;
 
   for (let i = 0; i < state.catalogo.length; i++) {
     const it = state.catalogo[i];
-    if (!passesQuickFilter(it, filterMode)) continue;
+    const inLevel = includeAll || it.st === 1;
+    const inFam = fam === 'TODAS' || it.f === fam;
+    const serverEntry = state.acumuladoMap[it.c];
+    const hasConfirmed = Boolean(serverEntry && Number(serverEntry.n) > 0);
 
+    // 1. Contadores del segmented control (solo confirmados por servidor)
+    if (inLevel && inFam) {
+      todos++;
+      if (hasConfirmed) contados++;
+    }
+
+    if (directExact) continue;
+
+    // 2. Filtro rápido Todos / Pendientes / Ya contados
+    if (filterMode === 'contados' && !hasConfirmed) continue;
+    if (filterMode === 'pendientes' && hasConfirmed) continue;
+
+    // 3. Sin texto de búsqueda
+    if (!hasSearch) {
+      if (!inFam) continue;
+      if (inLevel) plainList.push(it);
+      else hiddenMaestro++;
+      continue;
+    }
+
+    // 4. Con texto de búsqueda (usa _norm* pre-calculados)
     const ev = evaluateCatalogItem(it, normQuery, rawCleanCode, tokens, fam);
     if (!ev) continue;
 
-    if (includeAll || it.st === 1) {
+    if (inLevel) {
       if (ev.allMatched) strictPool.push(ev);
       else if (ev.relaxedEligible) relaxedPool.push(ev);
     } else {
       if (ev.allMatched) hiddenStrict++;
       else if (ev.relaxedEligible) hiddenRelaxed++;
     }
+  }
+
+  const counts = {
+    todos,
+    contados,
+    pendientes: Math.max(0, todos - contados)
+  };
+  state.lastFilterCounts = counts;
+
+  if (directExact) {
+    return {
+      results: [directExact],
+      totalMatches: 1,
+      hiddenMaestroCount: 0,
+      isRelaxed: false,
+      topExact: true,
+      counts
+    };
+  }
+
+  if (!hasSearch) {
+    return {
+      results: plainList.slice(0, state.resultLimit),
+      totalMatches: plainList.length,
+      hiddenMaestroCount: hiddenMaestro,
+      isRelaxed: false,
+      topExact: false,
+      counts
+    };
   }
 
   const useRelaxed = strictPool.length === 0 && relaxedPool.length > 0;
@@ -1025,7 +1093,8 @@ function queryCatalogView() {
     totalMatches: pool.length,
     hiddenMaestroCount: hiddenStrict > 0 ? hiddenStrict : hiddenRelaxed,
     isRelaxed: useRelaxed,
-    topExact
+    topExact,
+    counts
   };
 }
 
@@ -1041,15 +1110,15 @@ function computeFilterCounts() {
     if (fam !== 'TODAS' && it.f !== fam) continue;
     todos++;
     const serverEntry = state.acumuladoMap[it.c];
-    if (serverEntry && Number(serverEntry.n) > 0) {
-      contados++;
-    }
+    if (serverEntry && Number(serverEntry.n) > 0) contados++;
   }
-  return { todos, contados, pendientes: Math.max(0, todos - contados) };
+  const counts = { todos, contados, pendientes: Math.max(0, todos - contados) };
+  state.lastFilterCounts = counts;
+  return counts;
 }
 
 /* ============================================================================
- * 6. COLA OPTIMISTA EN localStorage (registrar_conteo) + RESUMEN EN VIVO
+ * 6. PERSISTENCIA SEPARADA EN INDEXEDDB + COLA IDEMPOTENTE (client_tx_id)
  * ============================================================================ */
 
 function deduplicateTxQueue(list) {
@@ -1093,6 +1162,9 @@ function saveTxQueue() {
   updateSyncStatusUI();
 }
 
+/**
+ * Persiste únicamente el catálogo maestro (~1,700 ítems) cuando cambia en auth o al subir foto.
+ */
 async function persistCatalogCache() {
   if (!state.session) return;
   const compactCatalog = state.catalogo.map((it) => {
@@ -1114,9 +1186,37 @@ async function persistCatalogCache() {
     familias: state.familias,
     catalogo: compactCatalog,
     cola_reconteo: state.colaReconteo,
+    updatedAt: Date.now()
+  });
+}
+
+/**
+ * Persiste por separado el acumulado confirmado del bloque en su propia clave ligera
+ * para no reescribir catalogo_cache en cada fetchResumenBloque() o processTxQueue().
+ */
+async function persistAcumuladoCache() {
+  if (!state.session) return;
+  await idbSet('acumulado_cache', {
+    pin: state.session.pin,
+    almacen: state.session.almacen,
+    id_bloque: state.session.bloque_activo ? state.session.bloque_activo.id_bloque : '',
     acumulado_map: state.acumuladoMap,
     updatedAt: Date.now()
   });
+}
+
+function resolveCachedAcumuladoMap(cachedAcum, cachedCatalog, sessionObj) {
+  if (
+    cachedAcum &&
+    cachedAcum.acumulado_map &&
+    typeof cachedAcum.acumulado_map === 'object' &&
+    (!sessionObj || !cachedAcum.almacen || cachedAcum.almacen === sessionObj.almacen)
+  ) {
+    return normalizeServerMap(cachedAcum.acumulado_map);
+  }
+  return normalizeServerMap(
+    (cachedCatalog && (cachedCatalog.acumulado_map || cachedCatalog.acumulado_tienda)) || {}
+  );
 }
 
 async function loadAuxOfflineQueues() {
@@ -1159,46 +1259,68 @@ function normalizeServerMap(rawMap) {
   return map;
 }
 
+function updateQueueInlineBadge() {
+  const pill = document.getElementById('btn-queue-pill');
+  if (!pill) return;
+
+  const conteosEnCola = state.txQueue.length;
+  const auxEnCola = state.offlineFotos.length + state.offlineSinCodigo.length;
+  const totalCola = conteosEnCola + auxEnCola;
+
+  if (totalCola <= 0) {
+    pill.classList.add('hidden');
+    pill.classList.remove('has-error');
+    return;
+  }
+
+  const hasErr = Boolean(state.txFailed || state.lastTxError);
+  const icon = hasErr ? '⚠' : '⏳';
+  pill.textContent = `${icon} ${totalCola} en cola`;
+  pill.classList.toggle('has-error', hasErr);
+  pill.classList.remove('hidden');
+}
+
 function updateSyncStatusUI() {
   const elText = document.getElementById('sync-status-text');
   const elBtn = document.getElementById('btn-sync-status');
+  updateQueueInlineBadge();
   if (!elText || !elBtn) return;
 
   const pendingTotal = state.txQueue.length + state.offlineFotos.length + state.offlineSinCodigo.length;
+  elBtn.classList.remove('sync-pill--syncing', 'sync-pill--pending', 'sync-pill--error');
 
-  if (state.isSyncingTx && state.txQueue.length > 0) {
-    elText.textContent = `⏳ ${state.txQueue.length} subiendo...`;
-    elBtn.className = 'h-7 px-2 rounded bg-blue-500 text-white text-[10px] font-black flex items-center gap-1';
-    elBtn.title = 'Enviando registros al servidor...';
+  if (state.isSyncingTx && pendingTotal > 0) {
+    elText.textContent = `⏳ ${pendingTotal} subiendo`;
+    elBtn.classList.add('sync-pill--syncing');
+    elBtn.title = 'Enviando registros en cola al servidor...';
     return;
   }
 
   if (pendingTotal > 0) {
     if (!state.isOnline) {
-      elText.textContent = `🟠 ${pendingTotal} offline`;
-      elBtn.className = 'h-7 px-2 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-1';
-      elBtn.title = 'Sin señal. Se enviarán al reconectar.';
+      elText.textContent = `🟠 ${pendingTotal} en cola`;
+      elBtn.classList.add('sync-pill--pending');
+      elBtn.title = 'Sin señal. Guardados en dispositivo; se enviarán al reconectar.';
     } else if (state.txFailed || state.lastTxError) {
-      elText.textContent = `⚠ ${pendingTotal} pend. (reintentar)`;
-      elBtn.className = 'h-7 px-2 rounded bg-red-600 text-white text-[10px] font-black flex items-center gap-1';
+      elText.textContent = `⚠ ${pendingTotal} en cola`;
+      elBtn.classList.add('sync-pill--error');
       elBtn.title = state.lastTxError || 'Toca para ver el error y reintentar';
     } else {
-      elText.textContent = `🟠 ${pendingTotal} pend. (reintentar)`;
-      elBtn.className = 'h-7 px-2 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-1';
-      elBtn.title = 'Toca para reintentar el envío';
+      elText.textContent = `⏳ ${pendingTotal} en cola`;
+      elBtn.classList.add('sync-pill--pending');
+      elBtn.title = 'Toca para sincronizar ahora';
     }
     return;
   }
 
   if (!state.isOnline) {
-    elText.textContent = '🟠 Sin señal';
-    elBtn.className = 'h-7 px-2 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-1';
+    elText.textContent = '🟠 Offline';
+    elBtn.classList.add('sync-pill--pending');
     elBtn.title = 'Sin conexión a internet';
     return;
   }
 
   elText.textContent = '🟢 Al día';
-  elBtn.className = 'h-7 px-2 rounded bg-white/15 active:bg-white/30 text-white text-[10px] font-extrabold flex items-center gap-1';
   elBtn.title = 'Todo sincronizado con Google Sheets';
 }
 
@@ -1227,10 +1349,12 @@ async function processTxQueue(manualRetry = false) {
 
   let hadError = false;
   let errorMsg = '';
+  let acumuladoChanged = false;
+  let catalogPhotoChanged = false;
 
   try {
-    // 1. Enviar conteos pendientes a registrar_conteo (idempotente por client_tx_id)
-    //    Usamos copia de IDs y filtramos por client_tx_id (nunca shift() para evitar race conditions)
+    // 1. Enviar conteos pendientes a registrar_conteo (idempotente por client_tx_id).
+    //    { ok: true, duplicado_evitado: true } se trata como éxito y elimina ese client_tx_id.
     const snapshotIds = state.txQueue.map((t) => String(t.client_tx_id || t.uuid));
     for (let s = 0; s < snapshotIds.length && navigator.onLine; s++) {
       const targetId = snapshotIds[s];
@@ -1260,29 +1384,37 @@ async function processTxQueue(manualRetry = false) {
 
         const res = await callGasApi('registrar_conteo', payloadTx);
 
-        // Remover exactamente esta transacción por client_tx_id
-        state.txQueue = state.txQueue.filter((q) => String(q.client_tx_id || q.uuid) !== targetId);
-        saveTxQueue();
+        // Éxito confirmado (incluye { ok: true, duplicado_evitado: true }): remover por client_tx_id
+        if (res && res.ok !== false) {
+          state.txQueue = state.txQueue.filter((q) => String(q.client_tx_id || q.uuid) !== targetId);
+          saveTxQueue();
+        }
 
-        // Actualizar el mapa confirmado del servidor solo si el servidor devolvió el total real
+        const totalSrv = res.total !== undefined ? Number(res.total) : Number(res.acumulado);
         const stillPendingForCode = state.txQueue.some((other) => other.codigo === tx.codigo);
-        if (typeof res.total === 'number') {
+
+        if (Number.isFinite(totalSrv)) {
           const prevServer = state.acumuladoMap[tx.codigo];
-          const tomasReal = (typeof res.tomas === 'number' && res.tomas > 0)
-            ? res.tomas
+          const tomasSrv = Number(res.tomas);
+          const tomasReal = (Number.isFinite(tomasSrv) && tomasSrv > 0)
+            ? Math.round(tomasSrv)
             : (prevServer ? prevServer.n : 1);
           state.acumuladoMap[tx.codigo] = {
-            t: roundNum(res.total, 4),
+            t: roundNum(totalSrv, 4),
             n: tomasReal,
             u: state.session.usuario,
             z: payloadTx.zona || ''
           };
+          acumuladoChanged = true;
         } else if (!stillPendingForCode) {
-          // Si un backend antiguo no devolvió total/tomas, refrescar resumen_bloque
           await fetchResumenBloque(true);
         }
 
-        renderFilterChips();
+        if (state.pinned && state.pinned.item.c === tx.codigo) {
+          renderPinnedHistory();
+          fetchLogProducto(tx.codigo, 'pinned');
+        }
+
         renderTable();
       } catch (err) {
         hadError = true;
@@ -1291,6 +1423,9 @@ async function processTxQueue(manualRetry = false) {
         state.txFailed = true;
         state.lastTxError = errorMsg;
         saveTxQueue();
+        if (state.pinned && state.pinned.item.c === tx.codigo) {
+          renderPinnedHistory();
+        }
         renderTable();
         break;
       }
@@ -1311,6 +1446,7 @@ async function processTxQueue(manualRetry = false) {
           if (item && res.url_foto) {
             item.ft = 1;
             item.uf = res.url_foto;
+            catalogPhotoChanged = true;
           }
         } catch (err) {
           hadError = true;
@@ -1338,9 +1474,14 @@ async function processTxQueue(manualRetry = false) {
       await persistAuxOfflineQueues();
     }
 
-    await persistCatalogCache();
+    if (acumuladoChanged) {
+      await persistAcumuladoCache();
+    }
+    if (catalogPhotoChanged) {
+      await persistCatalogCache();
+    }
+
     if (hadError && errorMsg) {
-      // Nunca fallar en silencio: mostrar error real al usuario
       showToast('⚠ Error al subir: ' + errorMsg);
     } else if (manualRetry) {
       showToast('✓ Cola sincronizada.');
@@ -1353,7 +1494,7 @@ async function processTxQueue(manualRetry = false) {
 
 /**
  * Sincronización liviana de avance del bloque (action: "resumen_bloque").
- * Reemplaza completamente state.acumuladoMap con la verdad del Sheet (sin residuos viejos).
+ * Guarda solo acumulado_cache sin reescribir los ~1,700 ítems de catalogo_cache.
  */
 async function fetchResumenBloque(silent = true) {
   if (!state.session || !navigator.onLine) return;
@@ -1364,13 +1505,16 @@ async function fetchResumenBloque(silent = true) {
     const res = await callGasApi('resumen_bloque', { id_bloque: idBloque });
     if (res && res.resumen && typeof res.resumen === 'object') {
       state.acumuladoMap = normalizeServerMap(res.resumen);
-      await persistCatalogCache();
-      renderFilterChips();
-      renderTable();
+      await persistAcumuladoCache();
+      if (state.activeTab === 'conteo') {
+        renderTable();
+      } else {
+        renderFilterChips();
+      }
       if (!silent) {
         const entries = Object.values(state.acumuladoMap);
         const totalTomas = entries.reduce((acc, e) => acc + (Number(e.n) || 0), 0);
-        const pendTxt = state.txQueue.length > 0 ? ` · ${state.txQueue.length} pend.` : '';
+        const pendTxt = state.txQueue.length > 0 ? ` · ${state.txQueue.length} en cola` : '';
         showToast(`✓ Sheet: ${entries.length} ítems (${totalTomas} tomas)${pendTxt}`);
       }
     }
@@ -1379,19 +1523,32 @@ async function fetchResumenBloque(silent = true) {
   }
 }
 
+function isUserTypingSearch() {
+  const searchEl = document.getElementById('search-input');
+  if (!searchEl) return false;
+  if (state.searchDebounceTimer !== null) return true;
+  if (document.activeElement === searchEl && (Date.now() - state.lastSearchInputAt < 4000)) return true;
+  return (Date.now() - state.lastSearchInputAt) < 1800;
+}
+
 function startResumenPolling() {
   if (state.resumenTimer) clearInterval(state.resumenTimer);
   state.resumenTimer = setInterval(async () => {
-    if (state.session && document.visibilityState === 'visible' && navigator.onLine) {
-      if (state.txQueue.length > 0) await processTxQueue(false);
-      await fetchResumenBloque(true);
-    }
+    if (!state.session || !navigator.onLine) return;
+    // Saltar si la pestaña no está visible, no está en vista 'conteo', o está escribiendo en #search-input
+    if (document.visibilityState !== 'visible') return;
+    if (state.activeTab !== 'conteo') return;
+    if (isUserTypingSearch()) return;
+
+    if (state.txQueue.length > 0) await processTxQueue(false);
+    await fetchResumenBloque(true);
   }, CONFIG.RESUMEN_INTERVAL_MS);
 }
 
-/**
- * Consulta colaborativa en segundo plano (action: "log_producto") sin bloquear el teclado.
- */
+/* ============================================================================
+ * 7. HISTORIAL COLABORATIVO POR PRODUCTO (log_producto)
+ * ============================================================================ */
+
 async function fetchLogProducto(codigo, target = 'pinned') {
   if (!state.session || !codigo) return;
 
@@ -1400,17 +1557,23 @@ async function fetchLogProducto(codigo, target = 'pinned') {
     state.modalLogCodigo = codigo;
     document.getElementById('modal-log-title').textContent = item ? `${item.c} · ${item.d}` : codigo;
     document.getElementById('modal-log-subtitle').textContent = 'Cargando tomas...';
-    document.getElementById('modal-log-body').innerHTML = '<div class="p-3 text-center text-slate-500 font-bold">Consultando servidor...</div>';
+    document.getElementById('modal-log-body').innerHTML = '<div class="history-empty">Consultando servidor...</div>';
     openModal('modal-log-producto');
+  } else if (state.pinned && state.pinned.item.c === codigo) {
+    state.pinned.logLoading = true;
+    renderPinnedHistory();
   }
 
   if (!navigator.onLine) {
-    if (target === 'modal') {
+    if (target === 'pinned' && state.pinned && state.pinned.item.c === codigo) {
+      state.pinned.logLoading = false;
+      renderPinnedHistory();
+    } else if (target === 'modal') {
       const local = state.acumuladoMap[codigo];
       document.getElementById('modal-log-subtitle').textContent = local
-        ? `Local (offline): ${formatQty(local.t)} (${local.n} ${local.n === 1 ? 'toma' : 'tomas'})`
-        : 'Sin tomas locales (offline)';
-      document.getElementById('modal-log-body').innerHTML = '<div class="p-3 text-center text-slate-500 font-semibold">Sin conexión para ver el detalle de otros equipos.</div>';
+        ? `Confirmado local: ${formatQty(local.t)} (${local.n} ${local.n === 1 ? 'toma' : 'tomas'})`
+        : 'Sin conexión';
+      renderLogModalContent({ tomas: 0, total: 0, items: [] });
     }
     return;
   }
@@ -1421,65 +1584,117 @@ async function fetchLogProducto(codigo, target = 'pinned') {
 
     if (target === 'pinned') {
       if (!state.pinned || state.pinned.item.c !== codigo) return;
+      state.pinned.logLoading = false;
       state.pinned.logData = res;
-      renderPinnedLogBanner();
+      renderPinnedHistory();
     } else if (target === 'modal') {
       if (state.modalLogCodigo !== codigo) return;
       renderLogModalContent(res);
     }
   } catch (err) {
-    if (target === 'modal') {
+    if (target === 'pinned' && state.pinned && state.pinned.item.c === codigo) {
+      state.pinned.logLoading = false;
+      renderPinnedHistory();
+    } else if (target === 'modal') {
       document.getElementById('modal-log-subtitle').textContent = 'Error al consultar';
-      document.getElementById('modal-log-body').innerHTML = `<div class="p-3 text-red-700 font-bold">${escapeHtml(err.message)}</div>`;
+      document.getElementById('modal-log-body').innerHTML = `<div class="history-empty" style="color:var(--danger-text);">${escapeHtml(err.message)}</div>`;
     }
   }
 }
 
-function formatLogItemRowHtml(it) {
+/**
+ * Fila compacta de 1 línea: HH:MM · Usuario [Alias] · Zona · Condición · +Cantidad (fórmula tenue / badge)
+ */
+function formatHistoryRowHtml(it, isPending = false) {
   const hora = formatHoraCorta(it.fecha_hora);
+  const user = it.usuario || (state.session ? state.session.usuario : 'Op');
   const aliasPart = it.device_alias ? ` [${it.device_alias}]` : '';
-  const zonaPart = it.zona || 'Sin zona';
-  const calcPart = it.calculo ? ` (${it.calculo})` : '';
+  const zonaPart = it.zona || it.ubicacion || 'Sin zona';
+  const condPart = (it.condicion || 'BUENO').toUpperCase();
+  const calc = it.calculo || it.formula || '';
+  const qtyNum = Number(it.cantidad) || 0;
+  const qtySign = qtyNum >= 0 ? '+' : '';
+  const rondaTag = Number(it.ronda) >= 2 ? '<span class="micro-tag micro-tag-err" style="margin-right:4px;">R2</span>' : '';
+
+  if (isPending) {
+    const hasErr = Boolean(it.lastError);
+    const rowCls = hasErr ? 'history-row history-row--error' : 'history-row history-row--pending';
+    const badgeCls = hasErr ? 'micro-tag micro-tag-err' : 'micro-tag micro-tag-pend';
+    const badgeTxt = hasErr ? '⚠ Error' : '⏳ Pendiente';
+    const qtyColor = hasErr ? 'var(--danger-text)' : 'var(--warn-text)';
+
+    return `
+      <div class="${rowCls}" title="${hasErr ? escapeHtml(it.lastError) : 'Pendiente de confirmar en servidor'}">
+        <div class="history-row-main truncate">
+          <span class="${badgeCls}" style="margin-right:4px;">${badgeTxt}</span>
+          ${rondaTag}<strong>${escapeHtml(hora)}</strong> · ${escapeHtml(user + aliasPart)} · ${escapeHtml(zonaPart)} · ${escapeHtml(condPart)}
+          ${hasErr ? `<span style="color:var(--danger-text);font-weight:700;"> (${escapeHtml(it.lastError)})</span>` : ''}
+        </div>
+        <div class="history-row-qty" style="color:${qtyColor};">
+          ${escapeHtml(qtySign + formatQty(qtyNum))}${calc ? `<span class="history-formula">(${escapeHtml(calc)})</span>` : ''}
+        </div>
+      </div>`;
+  }
+
   return `
-    <div class="px-2 py-1 flex items-center justify-between gap-2">
-      <div class="min-w-0 flex-1 truncate">
-        <span class="font-extrabold text-slate-700">${escapeHtml(hora)}</span>
-        <span class="text-slate-400"> · </span>
-        <span class="font-bold text-slate-900">${escapeHtml(it.usuario || 'Op')}${escapeHtml(aliasPart)}</span>
-        <span class="text-slate-400"> · </span>
-        <span class="text-slate-600">${escapeHtml(zonaPart)}</span>
+    <div class="history-row">
+      <div class="history-row-main truncate">
+        ${rondaTag}<strong style="color:var(--text-primary);">${escapeHtml(hora)}</strong> · <span style="color:var(--text-primary);font-weight:650;">${escapeHtml(user + aliasPart)}</span> · ${escapeHtml(zonaPart)} · ${escapeHtml(condPart)}
       </div>
-      <div class="shrink-0 font-black text-green-800 tabular-nums">
-        ${escapeHtml(formatQty(it.cantidad))}<span class="text-[9.5px] font-bold text-slate-500">${escapeHtml(calcPart)}</span>
+      <div class="history-row-qty">
+        ${escapeHtml(qtySign + formatQty(qtyNum))}${calc ? `<span class="history-formula">(${escapeHtml(calc)})</span>` : ''}
       </div>
     </div>`;
 }
 
-function renderPinnedLogBanner() {
-  const banner = document.getElementById('pinned-log-banner');
+function renderPinnedHistory() {
   const summaryEl = document.getElementById('pinned-log-summary');
   const listEl = document.getElementById('pinned-log-list');
-  const chevEl = document.getElementById('pinned-log-chevron');
+  if (!summaryEl || !listEl || !state.pinned) return;
 
-  if (!state.pinned || !state.pinned.logData || state.pinned.logData.tomas <= 0) {
-    banner.classList.add('hidden');
-    return;
-  }
-
+  const codigo = state.pinned.item.c;
+  const pendingForCode = getPendingByCode()[codigo] || null;
   const log = state.pinned.logData;
-  const labelTomas = log.tomas === 1 ? '1 toma' : `${log.tomas} tomas`;
-  summaryEl.textContent = `Ya contado: ${formatQty(log.total)} (${labelTomas})`;
-  listEl.innerHTML = (log.items || []).map(formatLogItemRowHtml).join('');
+  const serverEntry = state.acumuladoMap[codigo];
 
-  if (state.pinned.logExpanded) {
-    listEl.classList.remove('hidden');
-    chevEl.textContent = '▴';
-  } else {
-    listEl.classList.add('hidden');
-    chevEl.textContent = '▾';
+  let pendingRowsHtml = '';
+  if (pendingForCode && pendingForCode.items.length > 0) {
+    const reversedPending = [...pendingForCode.items].reverse();
+    pendingRowsHtml = reversedPending.map((tx) => formatHistoryRowHtml(tx, true)).join('');
   }
 
-  banner.classList.remove('hidden');
+  const confirmedRowsHtml = (log && Array.isArray(log.items) && log.items.length > 0)
+    ? log.items.map((it) => formatHistoryRowHtml(it, false)).join('')
+    : '';
+
+  // Resumen superior del historial (sin mezclar confirmados con en cola)
+  const parts = [];
+  if (log && log.tomas > 0) {
+    parts.push(`Confirmado: ${formatQty(log.total)} (${log.tomas === 1 ? '1 toma' : log.tomas + ' tomas'})`);
+  } else if (serverEntry && serverEntry.n > 0) {
+    parts.push(`Confirmado: ${formatQty(serverEntry.t)} (${serverEntry.n === 1 ? '1 toma' : serverEntry.n + ' tomas'})`);
+  }
+  if (pendingForCode) {
+    parts.push(`⏳ +${formatQty(pendingForCode.t)} en cola`);
+  }
+
+  if (parts.length > 0) {
+    summaryEl.textContent = parts.join(' · ');
+  } else if (state.pinned.logLoading) {
+    summaryEl.textContent = 'Consultando...';
+  } else {
+    summaryEl.textContent = 'Sin tomas previas';
+  }
+
+  if (pendingRowsHtml || confirmedRowsHtml) {
+    listEl.innerHTML = pendingRowsHtml + confirmedRowsHtml;
+  } else if (state.pinned.logLoading) {
+    listEl.innerHTML = '<div class="history-empty">Consultando historial...</div>';
+  } else if (!navigator.onLine && serverEntry && serverEntry.n > 0) {
+    listEl.innerHTML = `<div class="history-empty">Offline · Confirmado en caché: ${escapeHtml(formatQty(serverEntry.t))} (${serverEntry.n} tomas)</div>`;
+  } else {
+    listEl.innerHTML = '<div class="history-empty">Aún sin tomas registradas en este bloque.</div>';
+  }
 }
 
 function renderLogModalContent(res) {
@@ -1489,34 +1704,25 @@ function renderLogModalContent(res) {
   const pendingForCode = state.modalLogCodigo ? (getPendingByCode()[state.modalLogCodigo] || null) : null;
   let pendingHtml = '';
   if (pendingForCode && pendingForCode.items.length > 0) {
-    pendingHtml = pendingForCode.items.map((tx) => `
-      <div class="px-2 py-1 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-2">
-        <div class="min-w-0 flex-1 truncate">
-          <span class="font-black text-amber-800">⏳ Pendiente</span>
-          <span class="text-slate-400"> · </span>
-          <span class="font-semibold text-slate-700">${escapeHtml(tx.zona || 'Sin zona')}</span>
-          ${tx.lastError ? `<div class="text-[9.5px] font-bold text-red-700 truncate">⚠ ${escapeHtml(tx.lastError)}</div>` : ''}
-        </div>
-        <div class="shrink-0 font-black text-amber-800 tabular-nums">${escapeHtml(formatQty(tx.cantidad))}</div>
-      </div>`).join('');
+    pendingHtml = [...pendingForCode.items].reverse().map((tx) => formatHistoryRowHtml(tx, true)).join('');
   }
 
   if (!res || res.tomas <= 0) {
     sub.textContent = pendingForCode
-      ? `Sin confirmar en Sheet · ⏳ ${formatQty(pendingForCode.t)} pendiente`
+      ? `Sin confirmar en Sheet · ⏳ +${formatQty(pendingForCode.t)} en cola`
       : 'Aún sin tomas registradas en este bloque';
-    body.innerHTML = pendingHtml || '<div class="p-3 text-center text-slate-500 font-semibold">Sin registros activos para este código.</div>';
+    body.innerHTML = pendingHtml || '<div class="history-empty">Sin registros activos para este código.</div>';
     return;
   }
 
   const labelTomas = res.tomas === 1 ? '1 toma' : `${res.tomas} tomas`;
-  const pendSuffix = pendingForCode ? ` · ⏳ +${formatQty(pendingForCode.t)} pend.` : '';
-  sub.textContent = `Sheet: ${formatQty(res.total)} (${labelTomas})${pendSuffix}`;
-  body.innerHTML = pendingHtml + (res.items || []).map(formatLogItemRowHtml).join('');
+  const pendSuffix = pendingForCode ? ` · ⏳ +${formatQty(pendingForCode.t)} en cola` : '';
+  sub.textContent = `Confirmado: ${formatQty(res.total)} (${labelTomas})${pendSuffix}`;
+  body.innerHTML = pendingHtml + (res.items || []).map((it) => formatHistoryRowHtml(it, false)).join('');
 }
 
 /* ============================================================================
- * 7. AUTENTICACIÓN Y RENDERIZADO DE CABECERA, FILTROS Y TABLA COMPACTA
+ * 8. AUTENTICACIÓN Y RENDERIZADO DE CABECERA, SEGMENTED CONTROL Y TABLA
  * ============================================================================ */
 
 async function authenticateWithPin(pin, almacenOpcional = null) {
@@ -1538,7 +1744,6 @@ async function authenticateWithPin(pin, almacenOpcional = null) {
     return;
   }
 
-  // Guardar alias de equipo si fue ingresado
   const aliasVal = String((aliasInput && aliasInput.value) || state.deviceAlias || '').trim();
   if (aliasVal) {
     state.deviceAlias = aliasVal;
@@ -1573,14 +1778,17 @@ async function authenticateWithPin(pin, almacenOpcional = null) {
     state.acumuladoMap = normalizeServerMap(data.acumulado_tienda || {});
     indexCatalog(Array.isArray(data.catalogo) ? data.catalogo : []);
 
-    await persistCatalogCache();
+    await Promise.all([persistCatalogCache(), persistAcumuladoCache()]);
     enterMainApp();
-    // Vaciar cola pendiente primero (si existe) y refrescar avance liviano exacto
+
     await processTxQueue(false);
     fetchResumenBloque(true);
   } catch (err) {
     const cachedSessionRaw = localStorage.getItem(STORAGE_KEYS.SESSION);
-    const cachedCatalog = await idbGet('catalogo_cache');
+    const [cachedCatalog, cachedAcum] = await Promise.all([
+      idbGet('catalogo_cache'),
+      idbGet('acumulado_cache')
+    ]);
     if (cachedSessionRaw && cachedCatalog && !navigator.onLine) {
       const cachedSession = JSON.parse(cachedSessionRaw);
       if (cachedSession.pin === cleanPin) {
@@ -1588,7 +1796,7 @@ async function authenticateWithPin(pin, almacenOpcional = null) {
         state.session = cachedSession;
         state.familias = cachedCatalog.familias || [];
         state.colaReconteo = cachedCatalog.cola_reconteo || [];
-        state.acumuladoMap = normalizeServerMap(cachedCatalog.acumulado_map || {});
+        state.acumuladoMap = resolveCachedAcumuladoMap(cachedAcum, cachedCatalog, cachedSession);
         indexCatalog(cachedCatalog.catalogo || []);
         enterMainApp();
         return;
@@ -1612,7 +1820,6 @@ function enterMainApp() {
   renderZonasChips();
   updateSyncStatusUI();
   updateVoiceButtonsUI();
-  renderFilterChips();
   switchTab('conteo');
   startResumenPolling();
 }
@@ -1621,8 +1828,9 @@ function renderHeader() {
   const { almacen, rol, usuario, bloque_activo } = state.session;
   const meta = getStoreMeta(almacen, rol);
 
-  const header = document.getElementById('top-header');
-  header.className = `shrink-0 ${meta.headerClass} text-white px-2 py-1 shadow-sm`;
+  const shell = document.getElementById('app-shell');
+  shell.setAttribute('data-store-theme', meta.themeKey);
+  shell.setAttribute('data-almacen', almacen || '');
 
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   if (themeMeta) themeMeta.setAttribute('content', meta.themeColor);
@@ -1650,7 +1858,6 @@ function renderFamiliasSelect() {
   optAll.textContent = 'Familia: TODAS';
   select.appendChild(optAll);
 
-  // Respetar array familias intacto del backend (sin split por comas)
   state.familias.forEach((fam) => {
     const opt = document.createElement('option');
     opt.value = fam;
@@ -1665,8 +1872,7 @@ function renderFamiliasSelect() {
   }
 }
 
-function renderFilterChips() {
-  const counts = computeFilterCounts();
+function updateFilterChipsDOM(counts) {
   const labels = {
     todos: `Todos (${counts.todos})`,
     pendientes: `Pendientes (${counts.pendientes})`,
@@ -1676,12 +1882,13 @@ function renderFilterChips() {
   document.querySelectorAll('#filter-chips-bar .filter-chip').forEach((btn) => {
     const mode = btn.getAttribute('data-filter');
     btn.textContent = labels[mode] || mode;
-    if (mode === state.activeFilter) {
-      btn.className = 'filter-chip flex-1 h-7 px-1.5 rounded border border-slate-900 bg-slate-900 text-white text-[10.5px] font-black truncate';
-    } else {
-      btn.className = 'filter-chip flex-1 h-7 px-1.5 rounded border border-slate-300 bg-white active:bg-slate-200 text-slate-800 text-[10.5px] font-extrabold truncate';
-    }
+    btn.classList.toggle('is-active', mode === state.activeFilter);
   });
+  updateQueueInlineBadge();
+}
+
+function renderFilterChips() {
+  updateFilterChipsDOM(computeFilterCounts());
 }
 
 function renderReconteoTabBadge() {
@@ -1706,16 +1913,15 @@ function switchTab(tab) {
   if (tab === 'reconteo') {
     viewConteo.classList.add('hidden');
     viewReconteo.classList.remove('hidden');
-    btnConteo.className = 'shrink-0 h-7 px-2 rounded bg-white text-slate-900 border border-slate-400 text-[10px] font-extrabold uppercase';
-    btnReconteo.className = 'shrink-0 h-7 px-2 rounded bg-red-700 text-white text-[10px] font-black uppercase border border-slate-900';
+    btnConteo.classList.remove('is-active');
+    btnReconteo.classList.add('is-active');
+    renderFilterChips();
     renderReconteoList();
   } else {
     viewReconteo.classList.add('hidden');
     viewConteo.classList.remove('hidden');
-    btnConteo.className = 'shrink-0 h-7 px-2 rounded bg-slate-900 text-white text-[10px] font-extrabold uppercase';
-    if (state.colaReconteo.length > 0) {
-      btnReconteo.className = 'shrink-0 h-7 px-2 rounded bg-red-600 active:bg-red-700 text-white text-[10px] font-black uppercase border border-red-800';
-    }
+    btnConteo.classList.add('is-active');
+    btnReconteo.classList.remove('is-active');
     renderTable();
   }
 }
@@ -1738,13 +1944,16 @@ function renderTable() {
   const isSupervisor = state.session.rol === 'SUPERVISOR';
   const verStock = state.session.ver_stock === true;
   const res = queryCatalogView();
+
+  // Actualizar chips con los conteos calculados en la misma pasada
+  updateFilterChipsDOM(res.counts);
+
   const vp = state.voicePending;
   const hasVoiceQty = Boolean(vp && vp.quantity !== null && !isNaN(Number(vp.quantity)));
   const qtyNum = hasVoiceQty ? roundNum(Number(vp.quantity), 4) : null;
 
   let html = '';
 
-  // Encabezado liviano de contexto de resultados
   const nivelLabel = state.includeAllMaestro ? 'Todo el Maestro' : 'Nivel 1';
   const relaxTag = res.isRelaxed ? ' · Parcial' : '';
   const queryTitle = state.searchQuery
@@ -1752,108 +1961,108 @@ function renderTable() {
     : `${state.familiaActiva === 'TODAS' ? 'Catálogo' : state.familiaActiva} (${res.totalMatches})`;
 
   html += `
-    <div class="flex items-center justify-between gap-1 px-0.5">
-      <span class="text-[10.5px] font-black text-slate-600 truncate">${escapeHtml(queryTitle)}</span>
-      <span class="shrink-0 text-[9.5px] font-extrabold bg-slate-200 text-slate-800 px-1.5 py-0.5 rounded">${nivelLabel}${relaxTag}</span>
+    <div class="results-meta-bar">
+      <span class="results-title truncate">${escapeHtml(queryTitle)}</span>
+      <span class="results-level-tag">${nivelLabel}${relaxTag}</span>
     </div>`;
 
   if (res.results.length === 0) {
     html += `
-      <div class="border border-slate-300 bg-slate-50 rounded-lg px-3 py-4 text-center space-y-1">
-        <p class="text-[12px] font-black text-slate-900">Sin coincidencias en ${nivelLabel}</p>
-        <p class="text-[10.5px] font-semibold text-slate-600">
+      <div class="empty-state-card">
+        <p class="empty-state-title">Sin coincidencias en ${nivelLabel}</p>
+        <p class="empty-state-sub">
           ${!state.includeAllMaestro ? 'Toca "Buscar en todo el Maestro" o cambia el filtro.' : 'Puedes registrarlo con "+ Sin código".'}
         </p>
       </div>`;
   } else {
     html += `
-      <div class="border border-slate-300 rounded-lg overflow-hidden bg-white">
-        <table class="w-full table-fixed border-collapse">
+      <div class="catalog-card">
+        <table class="erp-table">
           <thead>
-            <tr class="bg-slate-100 border-b border-slate-300 text-[10px] font-extrabold uppercase tracking-wider text-slate-600">
-              <th class="text-left px-2 py-1">Producto</th>
-              ${verStock ? `<th class="text-right px-1.5 py-1 ${isSupervisor ? 'w-[58px]' : 'w-[46px]'}">Sist.</th>` : ''}
-              <th class="text-right px-1.5 py-1 ${hasVoiceQty ? 'w-[106px]' : 'w-[84px]'}">Cont.</th>
+            <tr>
+              <th>Producto</th>
+              ${verStock ? `<th class="${isSupervisor ? 'col-sist-sup' : 'col-sist'}">Sist.</th>` : ''}
+              <th class="${hasVoiceQty ? 'col-cont-voice' : 'col-cont'}">Cont.</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-slate-200">`;
+          <tbody>`;
 
     res.results.forEach((item, idx) => {
       const acum = state.acumuladoMap[item.c];
       const hasConfirmed = Boolean(acum && Number(acum.n) > 0);
       const pend = pendingByCode[item.c] || null;
       const isExactRow = idx === 0 && res.topExact;
-      const isPinnedRow = state.pinned && state.pinned.item.c === item.c;
+      const isPinnedRow = Boolean(state.pinned && state.pinned.item.c === item.c);
 
-      const rowBg = isPinnedRow
-        ? 'bg-green-50 border-l-4 border-l-green-700'
-        : (isExactRow
-          ? 'bg-blue-50/90 border-l-4 border-l-blue-700'
-          : (pend ? 'bg-amber-50/60' : (item.st === 0 ? 'bg-slate-50/70' : 'bg-white')));
+      let rowCls = 'erp-row';
+      if (isPinnedRow) rowCls += ' row-selected';
+      else if (isExactRow) rowCls += ' row-top-exact';
+      else if (pend) rowCls += ' row-pending';
+      else if (item.st === 0) rowCls += ' row-maestro-only';
 
       const microParts = [item.c, item.m, item.u].filter(Boolean).join(' · ');
       const sistText = verStock ? formatStockSistema(item, isSupervisor) : '';
 
       let contHtml = '';
       if (hasConfirmed && !pend) {
-        const tomasSub = acum.n > 1 ? `<div class="text-[9px] font-bold text-blue-700 leading-none">${acum.n}t</div>` : '';
-        contHtml = `<div class="text-[12px] font-black text-green-800 tabular-nums leading-tight">${escapeHtml(formatQty(acum.t))}</div>${tomasSub}`;
+        const tomasSub = acum.n > 1 ? `<div class="cont-sub-tomas">${acum.n}t</div>` : '';
+        contHtml = `<div class="cont-val-ok">${escapeHtml(formatQty(acum.t))}</div>${tomasSub}`;
       } else if (hasConfirmed && pend) {
         const pendIcon = pend.hasError ? '⚠' : '⏳';
-        const pendColor = pend.hasError ? 'text-red-700' : 'text-amber-700';
+        const errCls = pend.hasError ? ' cont-val-err' : '';
         const tomasLabel = acum.n > 1 ? `${acum.n}t ` : '';
-        contHtml = `<div class="text-[11.5px] font-black text-green-800 tabular-nums leading-tight">${escapeHtml(formatQty(acum.t))}</div><div class="text-[9px] font-black ${pendColor} tabular-nums leading-none">${tomasLabel}${pendIcon}+${escapeHtml(formatQty(pend.t))}</div>`;
+        contHtml = `<div class="cont-val-ok">${escapeHtml(formatQty(acum.t))}</div><div class="cont-val-pend${errCls}" style="font-size:9.5px;">${tomasLabel}${pendIcon}+${escapeHtml(formatQty(pend.t))}</div>`;
       } else if (!hasConfirmed && pend) {
         const pendIcon = pend.hasError ? '⚠' : '⏳';
-        const pendColor = pend.hasError ? 'text-red-700' : 'text-amber-700';
-        const pendTomas = pend.n > 1 ? `<div class="text-[9px] font-bold ${pendColor} leading-none">${pend.n}p</div>` : '';
-        contHtml = `<div class="text-[11.5px] font-black ${pendColor} tabular-nums leading-tight whitespace-nowrap">${pendIcon}${escapeHtml(formatQty(pend.t))}</div>${pendTomas}`;
+        const errCls = pend.hasError ? ' cont-val-err' : '';
+        const pendTomas = pend.n > 1 ? `<div class="cont-val-pend${errCls}" style="font-size:9.5px;">${pend.n}p</div>` : '';
+        contHtml = `<div class="cont-val-pend${errCls}">${pendIcon}${escapeHtml(formatQty(pend.t))}</div>${pendTomas}`;
       } else {
-        contHtml = `<div class="text-[12px] font-black text-slate-400 tabular-nums leading-tight">-</div>`;
+        contHtml = '<div class="cont-val-empty">—</div>';
       }
 
       const photoBtnHtml = item.ft === 1
-        ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver foto" class="h-7 w-7 rounded border border-green-600 bg-green-50 active:bg-green-100 text-green-800 text-[10.5px] font-black inline-flex items-center justify-center shrink-0">✓</button>`
-        : `<button type="button" data-action="take-photo" data-code="${escapeHtml(item.c)}" title="Tomar foto" class="h-7 w-7 rounded border border-amber-500 bg-amber-100 active:bg-amber-200 text-amber-950 text-[11.5px] inline-flex items-center justify-center shrink-0">📷</button>`;
+        ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver foto" class="row-photo-btn row-photo-btn--has">✓</button>`
+        : `<button type="button" data-action="take-photo" data-code="${escapeHtml(item.c)}" title="Tomar foto" class="row-photo-btn row-photo-btn--empty">📷</button>`;
 
       const quickSaveHtml = hasVoiceQty
-        ? `<button type="button" data-action="quick-save-voice" data-code="${escapeHtml(item.c)}" title="Guardar directo" class="h-7 px-1.5 rounded bg-green-700 active:bg-green-800 text-white text-[10px] font-black tabular-nums shrink-0">✓${escapeHtml(formatQty(qtyNum))}</button>`
+        ? `<button type="button" data-action="quick-save-voice" data-code="${escapeHtml(item.c)}" title="Guardar directo" class="quick-voice-save-btn">✓${escapeHtml(formatQty(qtyNum))}</button>`
         : '';
 
       const priceTagHtml = isSupervisor
-        ? `<button type="button" data-action="suggest-price" data-code="${escapeHtml(item.c)}" class="px-1 rounded bg-slate-900 text-amber-300 text-[9px] font-black shrink-0">S/</button>`
+        ? `<button type="button" data-action="suggest-price" data-code="${escapeHtml(item.c)}" class="micro-tag-price" title="Sugerir precio">S/</button>`
         : '';
 
       const statusMicroBadge = hasConfirmed
-        ? '<span class="shrink-0 bg-green-600 text-white px-1 rounded text-[9px] font-black">✓</span>'
+        ? '<span class="micro-tag micro-tag-ok">✓</span>'
         : (pend
-          ? `<span class="shrink-0 ${pend.hasError ? 'bg-red-600' : 'bg-amber-500'} text-white px-1 rounded text-[9px] font-black">${pend.hasError ? '⚠' : '⏳'}</span>`
+          ? `<span class="micro-tag ${pend.hasError ? 'micro-tag-err' : 'micro-tag-pend'}">${pend.hasError ? '⚠' : '⏳'}</span>`
           : '');
 
       html += `
-            <tr data-action="select-row" data-code="${escapeHtml(item.c)}" class="${rowBg} active:bg-slate-100 cursor-pointer">
-              <td class="px-2 py-1 align-middle">
-                <div class="text-[12px] leading-[1.18] font-bold text-slate-900 line-clamp-2">
-                  ${isExactRow ? '<span class="text-blue-700 font-black mr-0.5">★</span>' : ''}${escapeHtml(item.d)}
+            <tr data-action="select-row" data-code="${escapeHtml(item.c)}" class="${rowCls}">
+              <td>
+                <div class="prod-desc line-clamp-2">
+                  ${isExactRow ? '<span class="exact-star">★</span>' : ''}${escapeHtml(item.d)}
                 </div>
-                <div class="text-[10px] leading-[1.2] font-semibold text-slate-500 truncate mt-0.5 flex items-center gap-1">
+                <div class="prod-meta">
                   ${statusMicroBadge}
-                  <span class="truncate">${escapeHtml(microParts)}</span>
-                  ${item.a === 0 ? '<span class="shrink-0 bg-red-600 text-white px-1 rounded text-[9px] font-black">INACT</span>' : ''}
-                  ${item.st === 0 ? '<span class="shrink-0 bg-slate-200 text-slate-700 px-1 rounded text-[9px] font-extrabold">M</span>' : ''}
+                  <span class="truncate tabular-nums">${escapeHtml(microParts)}</span>
+                  ${item.a === 0 ? '<span class="micro-tag micro-tag-inact">INACT</span>' : ''}
+                  ${item.st === 0 ? '<span class="micro-tag micro-tag-maestro">M</span>' : ''}
                   ${priceTagHtml}
                 </div>
               </td>
-              ${verStock ? `<td class="px-1.5 py-1 text-right align-middle text-[11.5px] font-semibold text-slate-400 tabular-nums whitespace-nowrap">${escapeHtml(sistText)}</td>` : ''}
-              <td class="px-1.5 py-1 text-right align-middle">
-                <div class="flex items-center justify-end gap-1">
+              ${verStock ? `<td class="td-sist">${escapeHtml(sistText)}</td>` : ''}
+              <td style="text-align:right;">
+                <div class="td-cont-inner">
                   ${quickSaveHtml}
                   <button
                     type="button"
                     data-action="open-log"
                     data-code="${escapeHtml(item.c)}"
-                    title="Ver tomas del producto"
-                    class="min-w-[28px] text-right px-0.5 py-0.5 rounded active:bg-blue-100"
+                    title="Abrir captura e historial de tomas"
+                    class="cont-cell-btn"
                   >
                     ${contHtml}
                   </button>
@@ -1869,29 +2078,28 @@ function renderTable() {
       </div>`;
   }
 
-  // Controles compactos al pie: Ver más + Buscar en todo el Maestro + Sin código
   const remaining = res.totalMatches - res.results.length;
-  html += `<div class="flex flex-wrap items-center gap-1 pt-0.5 pb-1">`;
+  html += '<div class="catalog-footer-actions">';
   if (remaining > 0) {
     html += `
-      <button type="button" data-action="show-more" class="h-7 px-2.5 rounded border border-slate-400 bg-white active:bg-slate-100 text-slate-800 text-[10.5px] font-extrabold">
+      <button type="button" data-action="show-more" class="tonal-action-btn tabular-nums">
         Ver más (+${remaining})
       </button>`;
   }
   if (!state.includeAllMaestro) {
     const extraLabel = res.hiddenMaestroCount > 0 ? ` (+${res.hiddenMaestroCount})` : '';
     html += `
-      <button type="button" data-action="expand-maestro" class="flex-1 min-w-[145px] h-7 px-2 rounded border border-blue-700 bg-blue-50 active:bg-blue-100 text-blue-900 text-[10.5px] font-black">
+      <button type="button" data-action="expand-maestro" class="tonal-action-btn tonal-action-btn--accent tabular-nums">
         🔍 Buscar en todo el Maestro${extraLabel}
       </button>`;
   } else {
     html += `
-      <button type="button" data-action="collapse-maestro" class="h-7 px-2 rounded border border-slate-400 bg-slate-100 text-slate-800 text-[10.5px] font-extrabold">
+      <button type="button" data-action="collapse-maestro" class="tonal-action-btn">
         Solo Nivel 1
       </button>`;
   }
   html += `
-    <button type="button" data-action="open-sin-codigo" class="h-7 px-2 rounded border border-dashed border-slate-500 bg-white active:bg-slate-100 text-slate-700 text-[10.5px] font-black">
+    <button type="button" data-action="open-sin-codigo" class="tonal-action-btn">
       + Sin código
     </button>
   </div>`;
@@ -1903,19 +2111,19 @@ function renderReconteoList() {
   const container = document.getElementById('view-reconteo');
   if (state.colaReconteo.length === 0) {
     container.innerHTML = `
-      <div class="border border-green-500 bg-green-50 rounded-lg p-3 text-center space-y-1">
-        <p class="text-sm font-black text-green-900">✓ Sin reconteos pendientes</p>
-        <p class="text-[11px] font-bold text-green-800">Todos los ítems de la cola han sido recontados.</p>
+      <div class="empty-state-card">
+        <p class="empty-state-title" style="color:var(--ok-text);">✓ Sin reconteos pendientes</p>
+        <p class="empty-state-sub">Todos los ítems de la cola han sido recontados.</p>
       </div>`;
     return;
   }
 
   let html = `
-    <div class="bg-red-50 border border-red-300 rounded-lg px-2 py-1">
-      <p class="text-[10.5px] font-black text-red-900 uppercase">Cola de Reconteo Ciego (${state.colaReconteo.length})</p>
-      <p class="text-[10px] font-bold text-red-800">Toca una fila para abrir Ronda 2 (sin cantidades previas).</p>
+    <div class="reconteo-banner">
+      <div style="font-size:11px;font-weight:800;text-transform:uppercase;">Cola de Reconteo Ciego (${state.colaReconteo.length})</div>
+      <div style="font-size:11px;margin-top:2px;">Selecciona una fila para abrir Ronda 2 (sin cantidades previas).</div>
     </div>
-    <div class="border border-red-300 rounded-lg overflow-hidden divide-y divide-slate-200 bg-white">`;
+    <div class="catalog-card">`;
 
   state.colaReconteo.forEach((entry) => {
     const item = state.catalogoMap.get(entry.codigo) || {
@@ -1929,13 +2137,13 @@ function renderReconteoList() {
       <button
         type="button"
         data-reconteo-code="${escapeHtml(item.c)}"
-        class="w-full text-left px-2 py-1.5 active:bg-red-50 flex items-center justify-between gap-2"
+        class="reconteo-row-btn"
       >
-        <div class="min-w-0 flex-1">
-          <p class="text-[12px] font-bold text-slate-900 leading-tight line-clamp-2">${escapeHtml(item.d)}</p>
-          <p class="text-[10px] font-semibold text-slate-500 truncate">${escapeHtml(item.c)} · ${escapeHtml(item.u)} · <span class="text-red-700">📍 ${escapeHtml(ubics)}</span></p>
+        <div style="min-width:0;flex:1;">
+          <div class="prod-desc line-clamp-2">${escapeHtml(item.d)}</div>
+          <div class="prod-meta truncate">${escapeHtml(item.c)} · ${escapeHtml(item.u)} · <span style="color:var(--danger-text);font-weight:700;">📍 ${escapeHtml(ubics)}</span></div>
         </div>
-        <span class="shrink-0 text-[10px] font-black bg-red-600 text-white px-2 py-1 rounded">R2 →</span>
+        <span class="reconteo-badge">R2 →</span>
       </button>`;
   });
 
@@ -1944,7 +2152,7 @@ function renderReconteoList() {
 }
 
 /* ============================================================================
- * 8. PASO 2: PRODUCTO FIJADO, CHIPS DE ZONA Y TECLADO 123 (CERO BORRADOR FANTASMA)
+ * 9. PANEL DIVIDIDO (PC) / BOTTOM SHEET (MÓVIL) + TECLADO DIFERENCIADO
  * ============================================================================ */
 
 function renderZonasChips() {
@@ -1953,10 +2161,7 @@ function renderZonasChips() {
   let html = '';
   state.zonas.forEach((z) => {
     const active = z === state.zonaActiva;
-    const cls = active
-      ? 'bg-slate-900 border-slate-900 text-white'
-      : 'bg-white border-slate-300 text-slate-800 active:bg-slate-200';
-    html += `<button type="button" data-zona-chip="${escapeHtml(z)}" class="shrink-0 h-6 px-2 rounded border text-[10px] font-black ${cls}">${escapeHtml(z)}</button>`;
+    html += `<button type="button" data-zona-chip="${escapeHtml(z)}" class="tonal-chip${active ? ' is-active' : ''}">${escapeHtml(z)}</button>`;
   });
   container.innerHTML = html;
 }
@@ -1973,6 +2178,120 @@ function setOrAddZona(nombre) {
   renderZonasChips();
 }
 
+/**
+ * Evalúa en vivo la expresión actual de cantidad (ej. "25", "5*12+4", "10+8") sin eval.
+ * Si el usuario está a mitad de escribir un operador final ("5*12+"), previsualiza el
+ * subtotal válido ("60") para la vista previa, marcando isComplete = false.
+ */
+function evaluatePinnedDraftExpr(exprStr) {
+  const clean = String(exprStr || '').replace(/×/g, '*').replace(/\s+/g, '');
+  if (!clean) {
+    return { value: 0, hasValue: false, isComplete: false, formula: '' };
+  }
+
+  const direct = evaluarExpresionSegura(clean);
+  if (direct !== null) {
+    const isFormula = /[+\-*]/.test(clean.replace(/^-/, ''));
+    return { value: direct, hasValue: true, isComplete: true, formula: isFormula ? clean : '' };
+  }
+
+  // Vista previa amigable mientras termina de escribir operador o punto final
+  const trimmedOp = clean.replace(/[+\-*.]+$/, '');
+  if (trimmedOp) {
+    const partialVal = evaluarExpresionSegura(trimmedOp);
+    if (partialVal !== null) {
+      return { value: partialVal, hasValue: true, isComplete: false, formula: clean };
+    }
+  }
+
+  return { value: 0, hasValue: false, isComplete: false, formula: clean };
+}
+
+function updatePinnedLiveTotalsUI() {
+  if (!state.pinned) return;
+  const { item, ronda, expr } = state.pinned;
+  const ev = evaluatePinnedDraftExpr(expr);
+  const displayVal = ev.hasValue ? formatQty(ev.value) : '0';
+
+  if (ev.hasValue && item.dec === 0 && !Number.isInteger(ev.value)) {
+    state.pinned.decWarning = `⚠ La unidad ${item.u} solo admite enteros. Total actual: ${displayVal}`;
+  } else {
+    state.pinned.decWarning = '';
+  }
+
+  const warnEl = document.getElementById('pinned-dec-warning');
+  if (state.pinned.decWarning) {
+    warnEl.textContent = state.pinned.decWarning;
+    warnEl.classList.remove('hidden');
+  } else {
+    warnEl.classList.add('hidden');
+  }
+
+  document.getElementById('pinned-total-display').textContent = displayVal;
+
+  const canSave = (ev.isComplete && (ev.value !== 0 || ronda >= 2)) || (!expr && ronda >= 2);
+  const btnPanelSave = document.getElementById('btn-panel-save');
+  const btnKeypadSave = document.getElementById('btn-keypad-save');
+
+  btnPanelSave.textContent = ev.hasValue ? `✓ Guardar ${displayVal}` : '✓ Guardar';
+  btnPanelSave.disabled = !canSave && !(ronda >= 2 && expr === '0');
+
+  btnKeypadSave.textContent = `✓ Guardar ${displayVal}`;
+  btnKeypadSave.disabled = !canSave && !(ronda >= 2 && expr === '0');
+}
+
+/**
+ * Sincroniza visibilidad del teclado 123 e inputmode del campo de cantidad
+ * respetando PC (>= 900px) vs Celular (< 900px) sin borrar lo escrito.
+ */
+function syncKeypadAndInputMode(options = {}) {
+  const { focusOnSelect = false, focusAfterToggle = false } = options;
+  const qtyInput = document.getElementById('pinned-qty-input');
+  const keypadBox = document.getElementById('keypad-box');
+  const btnToggle = document.getElementById('btn-toggle-keypad');
+  if (!qtyInput || !keypadBox || !btnToggle || !state.pinned) return;
+
+  keypadBox.classList.toggle('hidden', !state.keypadOpen);
+  btnToggle.classList.toggle('is-active', state.keypadOpen);
+
+  if (state.isDesktop) {
+    // En PC: siempre permitir teclado físico; 123 es opcional
+    qtyInput.setAttribute('inputmode', 'text');
+    btnToggle.textContent = '123';
+    btnToggle.title = state.keypadOpen ? 'Ocultar teclado numérico en pantalla' : 'Mostrar teclado numérico en pantalla';
+    if (focusOnSelect || focusAfterToggle) {
+      requestAnimationFrame(() => {
+        qtyInput.focus();
+        const len = qtyInput.value.length;
+        try { qtyInput.setSelectionRange(0, len); } catch (_) {}
+      });
+    }
+  } else {
+    // En Celular (< 900px): mientras 123 esté abierto, inputmode="none" sin auto-focus nativo
+    if (state.keypadOpen) {
+      qtyInput.setAttribute('inputmode', 'none');
+      btnToggle.textContent = '⌨';
+      btnToggle.title = 'Cerrar teclado 123 y usar teclado del teléfono';
+      if (document.activeElement === qtyInput) {
+        qtyInput.blur();
+      } else if (focusOnSelect && document.activeElement && typeof document.activeElement.blur === 'function') {
+        document.activeElement.blur();
+      }
+    } else {
+      qtyInput.setAttribute('inputmode', 'text');
+      btnToggle.textContent = '123';
+      btnToggle.title = 'Abrir teclado numérico 123';
+      if (focusAfterToggle || focusOnSelect) {
+        requestAnimationFrame(() => {
+          qtyInput.focus();
+          const len = qtyInput.value.length;
+          try { qtyInput.setSelectionRange(len, len); } catch (_) {}
+        });
+      }
+    }
+  }
+}
+
 function pinProduct(item, options = {}) {
   const {
     ronda = 1,
@@ -1980,18 +2299,19 @@ function pinProduct(item, options = {}) {
     initialQty = null,
     initialFormula = '',
     initialCondicion = 'BUENO',
-    audioTexto = ''
+    audioTexto = '',
+    scrollHistory = false
   } = options;
 
-  const partials = [];
-  let decWarning = '';
+  let expr = '';
+  if (initialFormula && evaluarExpresionSegura(initialFormula) !== null) {
+    expr = String(initialFormula).replace(/\s+/g, '');
+  } else if (initialQty !== null && !isNaN(Number(initialQty))) {
+    expr = formatQty(Number(initialQty));
+  }
 
-  if (initialQty !== null && !isNaN(Number(initialQty))) {
-    const q = roundNum(Number(initialQty), 4);
-    partials.push({ id: generateUUID(), value: q, formula: initialFormula || '' });
-    if (item.dec === 0 && !Number.isInteger(q)) {
-      decWarning = `⚠ Unidad ${item.u} solo admite enteros. Corrige ${formatQty(q)}.`;
-    }
+  if (!state.keypadUserToggled) {
+    state.keypadOpen = !state.isDesktop;
   }
 
   state.pinned = {
@@ -1999,90 +2319,58 @@ function pinProduct(item, options = {}) {
     ronda,
     ubicacionesRonda1,
     condicion: initialCondicion || 'BUENO',
-    partials,
-    draft: '',
-    decWarning,
+    expr,
+    decWarning: '',
     audioTexto,
     logData: null,
-    logExpanded: false
+    logLoading: true
   };
 
   if (state.activeTab !== 'conteo') {
     switchTab('conteo');
   }
 
-  renderPinnedPanel();
+  renderPinnedPanel({ syncInputVal: true, focusOnSelect: !scrollHistory });
   renderTable();
 
-  // Disparar log_producto en segundo plano (~0.5s) sin bloquear el teclado
+  if (scrollHistory) {
+    requestAnimationFrame(() => {
+      const histEl = document.getElementById('pinned-history-section');
+      if (histEl) histEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }
+
+  // Consultar log_producto en segundo plano sin bloquear entrada de cantidad
   fetchLogProducto(item.c, 'pinned');
 }
 
 function unpinProduct() {
+  if (!state.pinned) return;
   state.pinned = null;
-  state.keypadOpen = false;
   renderPinnedPanel();
-  renderDockMode();
   renderTable();
 }
 
-function parseDraftNumber(draftStr) {
-  const s = String(draftStr || '').trim();
-  if (!s || s === '.' || s === '-' || s === '-.') return null;
-  const n = Number(s);
-  return isNaN(n) ? null : n;
-}
-
-function getPinnedEffectiveTotal() {
-  if (!state.pinned) return 0;
-  let total = state.pinned.partials.reduce((acc, p) => acc + p.value, 0);
-  const d = parseDraftNumber(state.pinned.draft);
-  if (d !== null) total += d;
-  return roundNum(total, 4);
-}
-
-function commitDraftAsPartial(sign = 1) {
-  if (!state.pinned) return false;
-  const n = parseDraftNumber(state.pinned.draft);
-  if (n === null || n === 0) return false;
-  state.pinned.partials.push({ id: generateUUID(), value: roundNum(Math.abs(n) * sign, 4), formula: '' });
-  state.pinned.draft = '';
-  checkPinnedDecimalWarning();
-  renderPinnedPanel();
-  return true;
-}
-
-function checkPinnedDecimalWarning() {
-  if (!state.pinned) return;
-  const item = state.pinned.item;
-  const total = getPinnedEffectiveTotal();
-  if (item.dec === 0 && !Number.isInteger(total)) {
-    state.pinned.decWarning = `⚠ Unidad ${item.u} no admite decimales (dec=0). Total: ${formatQty(total)}.`;
-  } else {
-    state.pinned.decWarning = '';
-  }
-}
-
-function renderPinnedPanel() {
+function renderPinnedPanel(options = {}) {
+  const { syncInputVal = false, focusOnSelect = false } = options;
+  const shell = document.getElementById('app-shell');
   const panel = document.getElementById('pinned-panel');
-  const btnOpenKeypad = document.getElementById('btn-open-keypad');
-  const btnQuickSave = document.getElementById('btn-quick-save');
+  const backdrop = document.getElementById('sheet-backdrop');
 
   if (!state.pinned) {
+    shell.setAttribute('data-has-selection', 'false');
     panel.classList.add('hidden');
-    btnOpenKeypad.classList.add('hidden');
-    btnQuickSave.classList.add('hidden');
+    backdrop.classList.add('hidden');
     updateVoiceButtonsUI();
-    renderDockMode();
     return;
   }
 
-  const { item, ronda, ubicacionesRonda1, condicion, partials, draft, decWarning } = state.pinned;
-  const total = getPinnedEffectiveTotal();
-  const isSupervisor = state.session && state.session.rol === 'SUPERVISOR';
-
+  shell.setAttribute('data-has-selection', 'true');
   panel.classList.remove('hidden');
-  btnOpenKeypad.classList.remove('hidden');
+  backdrop.classList.toggle('hidden', state.isDesktop);
+
+  const { item, ronda, ubicacionesRonda1, condicion, expr } = state.pinned;
+  const isSupervisor = state.session && state.session.rol === 'SUPERVISOR';
 
   const recBar = document.getElementById('pinned-reconteo-bar');
   if (ronda >= 2) {
@@ -2097,7 +2385,7 @@ function renderPinnedPanel() {
 
   document.getElementById('pinned-codigo').textContent = item.c;
   document.getElementById('pinned-unidad').textContent = item.u;
-  document.getElementById('pinned-dec-badge').textContent = item.dec === 1 ? 'Dec ✓' : 'Enteros';
+  document.getElementById('pinned-dec-badge').textContent = item.dec === 1 ? 'Decimales' : 'Enteros';
   document.getElementById('pinned-desc').textContent = item.d;
   document.getElementById('pinned-meta').textContent = [item.m, item.f].filter(Boolean).join(' · ');
 
@@ -2109,123 +2397,87 @@ function renderPinnedPanel() {
     stockBadge.classList.add('hidden');
   }
 
-  const inactivoBadge = document.getElementById('pinned-inactivo-badge');
-  if (item.a === 0) inactivoBadge.classList.remove('hidden');
-  else inactivoBadge.classList.add('hidden');
+  document.getElementById('pinned-inactivo-badge').classList.toggle('hidden', item.a !== 0);
 
   const photoBtn = document.getElementById('btn-pinned-photo');
   if (item.ft === 1) {
     photoBtn.textContent = '✓ Foto';
-    photoBtn.className = 'h-7 px-1.5 rounded border border-green-600 bg-white text-green-900 text-[10px] font-black flex items-center justify-center';
+    photoBtn.className = 'icon-pill-btn icon-pill-btn--photo-ok';
   } else {
     photoBtn.textContent = '📷 Foto';
-    photoBtn.className = 'h-7 px-1.5 rounded border border-amber-500 bg-amber-100 text-amber-950 text-[10px] font-black flex items-center justify-center';
+    photoBtn.className = 'icon-pill-btn';
   }
 
-  const priceBtn = document.getElementById('btn-pinned-price');
-  if (isSupervisor) priceBtn.classList.remove('hidden');
-  else priceBtn.classList.add('hidden');
+  document.getElementById('btn-pinned-price').classList.toggle('hidden', !isSupervisor);
 
-  renderPinnedLogBanner();
-
-  const warnEl = document.getElementById('pinned-dec-warning');
-  if (decWarning) {
-    warnEl.textContent = decWarning;
-    warnEl.classList.remove('hidden');
-  } else {
-    warnEl.classList.add('hidden');
-  }
-
-  document.querySelectorAll('#pinned-condiciones .cond-btn').forEach((btn) => {
+  document.querySelectorAll('#pinned-condiciones [data-cond]').forEach((btn) => {
     const val = btn.getAttribute('data-cond');
+    btn.className = 'tonal-chip';
     if (val === condicion) {
-      const style = val === 'BUENO' ? 'bg-green-700 border-green-900 text-white' : 'bg-amber-600 border-amber-900 text-white';
-      btn.className = `cond-btn h-6 rounded border text-[10px] font-black ${style}`;
-    } else {
-      btn.className = 'cond-btn h-6 rounded border border-slate-300 bg-white text-slate-800 text-[10px] font-black';
+      btn.classList.add(val === 'BUENO' ? 'is-active-ok' : 'is-active-warn');
     }
   });
 
-  const partialsEl = document.getElementById('pinned-partials');
-  if (partials.length === 0 && !draft) {
-    partialsEl.innerHTML = '<span class="text-[10.5px] font-semibold text-slate-400">Dicta cantidad o toca 123...</span>';
-  } else {
-    let pHtml = '';
-    partials.forEach((p) => {
-      const sign = p.value >= 0 ? '+' : '-';
-      const chipColor = p.value >= 0 ? 'bg-green-100 border-green-600 text-green-950' : 'bg-red-100 border-red-500 text-red-950';
-      const label = `${sign}${formatQty(Math.abs(p.value))}${p.formula ? ' (' + p.formula + ')' : ''} ×`;
-      pHtml += `<button type="button" data-remove-partial="${escapeHtml(p.id)}" class="h-6 px-2 rounded-full border ${chipColor} text-[10.5px] font-black active:scale-95">${escapeHtml(label)}</button>`;
-    });
-    if (draft) {
-      pHtml += `<span class="h-6 px-2 rounded-full border border-dashed border-blue-600 bg-blue-50 text-blue-900 text-[10.5px] font-black inline-flex items-center">+${escapeHtml(draft)}</span>`;
-    }
-    partialsEl.innerHTML = pHtml;
+  const qtyInput = document.getElementById('pinned-qty-input');
+  if (syncInputVal || qtyInput.value !== expr) {
+    qtyInput.value = expr;
   }
 
-  document.getElementById('pinned-total-display').textContent = formatQty(total);
-
-  if (total !== 0 || ronda >= 2) {
-    btnQuickSave.classList.remove('hidden');
-    btnQuickSave.textContent = `✓ ${formatQty(total)}`;
-  } else {
-    btnQuickSave.classList.add('hidden');
-  }
-
-  document.getElementById('keypad-draft-display').textContent = draft || '0';
   document.getElementById('btn-keypad-dot').disabled = item.dec === 0;
-  document.getElementById('btn-keypad-save').textContent = `✓ Guardar ${formatQty(total)}`;
 
   renderZonasChips();
+  updatePinnedLiveTotalsUI();
+  renderPinnedHistory();
+  syncKeypadAndInputMode({ focusOnSelect });
   updateVoiceButtonsUI();
-  renderDockMode();
-}
-
-function renderDockMode() {
-  const dockNormal = document.getElementById('dock-normal');
-  const dockKeypad = document.getElementById('dock-keypad');
-  if (state.pinned && state.keypadOpen) {
-    dockNormal.classList.add('hidden');
-    dockKeypad.classList.remove('hidden');
-  } else {
-    dockKeypad.classList.add('hidden');
-    dockNormal.classList.remove('hidden');
-  }
 }
 
 function handleKeypadPress(key) {
   if (!state.pinned) return;
-  vibrate(15);
+  vibrate(12);
   const item = state.pinned.item;
+  let expr = state.pinned.expr || '';
 
-  if (key === 'BACK') {
-    state.pinned.draft = state.pinned.draft.slice(0, -1);
-  } else if (key === 'ADD') {
-    commitDraftAsPartial(1);
-    return;
-  } else if (key === 'SUB') {
-    commitDraftAsPartial(-1);
-    return;
+  if (key === 'CLEAR') {
+    expr = '';
+  } else if (key === 'BACK') {
+    expr = expr.slice(0, -1);
   } else if (key === '.') {
     if (item.dec === 0) {
       playBeep('error');
       showToast(`La unidad ${item.u} solo admite enteros.`);
       return;
     }
-    if (!state.pinned.draft.includes('.')) {
-      state.pinned.draft = state.pinned.draft === '' ? '0.' : state.pinned.draft + '.';
+    const lastSeg = expr.split(/[+\-*]/).pop() || '';
+    if (!lastSeg.includes('.')) {
+      expr += lastSeg === '' ? '0.' : '.';
+    }
+  } else if (key === '+' || key === '-' || key === '*') {
+    if (!expr) {
+      if (key === '-') expr = '-';
+    } else if (/[+\-*]$/.test(expr)) {
+      expr = expr.slice(0, -1) + key;
+    } else if (!expr.endsWith('.')) {
+      expr += key;
     }
   } else if (/^\d$/.test(key)) {
-    if (state.pinned.draft === '0') state.pinned.draft = key;
-    else if (state.pinned.draft.length < 10) state.pinned.draft += key;
+    const parts = expr.split(/([+\-*])/);
+    const lastSeg = parts[parts.length - 1] || '';
+    if (lastSeg === '0') {
+      expr = expr.slice(0, -1) + key;
+    } else if (expr.length < 28) {
+      expr += key;
+    }
   }
 
-  checkPinnedDecimalWarning();
-  renderPinnedPanel();
+  state.pinned.expr = expr;
+  const qtyInput = document.getElementById('pinned-qty-input');
+  if (qtyInput) qtyInput.value = expr;
+  updatePinnedLiveTotalsUI();
 }
 
 /* ============================================================================
- * 9. GUARDADO OPTIMISTA (CERO ESPERAS + client_tx_id + COLA localStorage)
+ * 10. GUARDADO OPTIMISTA (CERO ESPERAS + client_tx_id + COLA localStorage)
  * ============================================================================ */
 
 function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, formula = '', audioTexto = '' }) {
@@ -2269,63 +2521,72 @@ function saveCountOptimistic({ item, cantidad, condicion = 'BUENO', ronda = 1, f
     cantidad: qty,
     condicion,
     ronda,
+    usuario: state.session.usuario || '',
     fecha_hora: nowPeruString(),
     device_id: state.deviceId,
     device_alias: state.deviceAlias || state.deviceId,
     device_info: state.deviceInfo || ''
   };
 
-  // 1. Guardar en cola persistente localStorage (sin contaminar state.acumuladoMap confirmado)
-  //    La tabla mostrará ⏳ en ámbar hasta que el servidor confirme el guardado real.
   state.txQueue.push(record);
   saveTxQueue();
 
-  // Si es reconteo ronda >= 2, quitar de la lista visual local de reconteos pendientes
   if (ronda >= 2) {
     state.colaReconteo = state.colaReconteo.filter((r) => r.codigo !== item.c);
     renderReconteoTabBadge();
     if (state.activeTab === 'reconteo') renderReconteoList();
   }
 
-  // 2. Limpiar buscador, cerrar Paso 2 y dejar app lista al instante
   clearSearchState();
   state.pinned = null;
-  state.keypadOpen = false;
   renderPinnedPanel();
-  renderFilterChips();
   renderTable();
 
   playBeep('success');
   vibrate([30, 25, 30]);
-  showToast(`⏳ Enviando ${formatQty(qty)} ${item.u} (${item.c}) · ${zona}`, {
+  showToast(`⏳ En cola: ${formatQty(qty)} ${item.u} (${item.c}) · ${zona}`, {
     uuid: txId,
     codigo: item.c
   });
 
-  // 3. Enviar cola en segundo plano sin bloquear
   processTxQueue(false);
 }
 
 function savePinnedProduct(forceZeroReconteo = false) {
   if (!state.pinned) return;
-  const { item, ronda, condicion, audioTexto } = state.pinned;
+  const { item, ronda, condicion, expr, audioTexto } = state.pinned;
 
   if (forceZeroReconteo && ronda >= 2) {
     saveCountOptimistic({ item, cantidad: 0, condicion, ronda, formula: 'CONFIRMAR_0', audioTexto });
     return;
   }
 
-  // Absorber borrador automáticamente (cero borrador fantasma)
-  if (state.pinned.draft) {
-    commitDraftAsPartial(1);
+  const trimmed = String(expr || '').trim();
+  if (!trimmed) {
+    if (ronda >= 2) {
+      saveCountOptimistic({ item, cantidad: 0, condicion, ronda, formula: 'CONFIRMAR_0', audioTexto });
+      return;
+    }
+    playBeep('error');
+    showToast('Ingresa una cantidad antes de guardar.');
+    return;
   }
 
-  const total = getPinnedEffectiveTotal();
-  const formulaStr = state.pinned.partials.length > 1
-    ? state.pinned.partials.map((p, idx) => (idx === 0 ? formatQty(p.value) : (p.value >= 0 ? '+' + formatQty(p.value) : formatQty(p.value)))).join('')
-    : (state.pinned.partials[0] ? state.pinned.partials[0].formula : '');
+  const ev = evaluatePinnedDraftExpr(trimmed);
+  if (!ev.isComplete) {
+    playBeep('error');
+    showToast('Completa la operación matemática antes de guardar.');
+    return;
+  }
 
-  saveCountOptimistic({ item, cantidad: total, condicion, ronda, formula: formulaStr, audioTexto });
+  saveCountOptimistic({
+    item,
+    cantidad: ev.value,
+    condicion,
+    ronda,
+    formula: ev.formula,
+    audioTexto
+  });
 }
 
 async function undoLastSavedCount() {
@@ -2353,7 +2614,10 @@ async function undoLastSavedCount() {
     }
   }
 
-  renderFilterChips();
+  if (state.pinned && state.pinned.item.c === undo.codigo) {
+    renderPinnedHistory();
+    fetchLogProducto(undo.codigo, 'pinned');
+  }
   renderTable();
   playBeep('stop');
   vibrate(35);
@@ -2369,9 +2633,7 @@ function showToast(message, undoPayload = null) {
   msgEl.textContent = message;
   state.lastSavedForUndo = undoPayload;
 
-  if (undoPayload) undoBtn.classList.remove('hidden');
-  else undoBtn.classList.add('hidden');
-
+  undoBtn.classList.toggle('hidden', !undoPayload);
   bar.classList.remove('hidden');
   state.toastTimer = setTimeout(hideToast, CONFIG.TOAST_MS);
 }
@@ -2397,8 +2659,14 @@ function showLiveVoiceBar(text) {
 }
 
 function clearSearchState() {
+  if (state.searchDebounceTimer) {
+    clearTimeout(state.searchDebounceTimer);
+    state.searchDebounceTimer = null;
+  }
+  state.searchRaw = '';
   state.searchQuery = '';
   state.searchExactCode = null;
+  state.ignoreTypedQtyPrefix = false;
   state.resultLimit = 10;
   state.voicePending = null;
   const input = document.getElementById('search-input');
@@ -2409,7 +2677,7 @@ function clearSearchState() {
 }
 
 /* ============================================================================
- * 10. MOTOR DE VOZ HÍBRIDO (WEB SPEECH API LOCAL + RESPALDO IA 16kbps)
+ * 11. MOTOR DE VOZ HÍBRIDO (WEB SPEECH API LOCAL + RESPALDO IA 16kbps)
  * ============================================================================ */
 
 function updateVoiceButtonsUI() {
@@ -2419,47 +2687,83 @@ function updateVoiceButtonsUI() {
   const btnIA = document.getElementById('btn-voice-ia');
   const labelIA = document.getElementById('voice-ia-label');
 
-  // Si el navegador no soporta Web Speech API (ej. iOS Safari), el botón principal usa IA
+  const btnPanelVoice = document.getElementById('btn-panel-voice');
+  const panelVoiceIcon = document.getElementById('panel-voice-icon');
+  const panelVoiceLabel = document.getElementById('panel-voice-label');
+  const btnPanelIA = document.getElementById('btn-panel-ia');
+
+  btnFast.classList.remove('is-recording', 'is-busy', 'ptt-recording');
+  btnIA.classList.remove('is-recording', 'is-busy', 'ptt-recording');
+  if (btnPanelVoice) btnPanelVoice.classList.remove('is-recording', 'ptt-recording');
+  if (btnPanelIA) btnPanelIA.classList.remove('is-recording', 'ptt-recording');
+
   if (!state.speechSupported) {
     btnIA.classList.add('hidden');
+    if (btnPanelIA) btnPanelIA.classList.add('hidden');
+
     if (state.isRecordingIA) {
-      btnFast.className = 'flex-1 h-10 px-2.5 rounded-lg bg-red-600 text-white text-[12px] font-black flex items-center justify-center gap-1 ptt-recording';
+      btnFast.classList.add('is-recording', 'ptt-recording');
       iconFast.textContent = '🔴';
-      labelFast.textContent = 'GRABANDO IA... TOCA';
+      labelFast.textContent = 'GRABANDO IA...';
+      if (btnPanelVoice) {
+        btnPanelVoice.classList.add('is-recording', 'ptt-recording');
+        panelVoiceIcon.textContent = '🔴';
+        panelVoiceLabel.textContent = 'Stop';
+      }
     } else if (state.isInterpretingIA) {
-      btnFast.className = 'flex-1 h-10 px-2.5 rounded-lg bg-slate-700 text-white text-[12px] font-black flex items-center justify-center gap-1';
+      btnFast.classList.add('is-busy');
       iconFast.textContent = '⏳';
       labelFast.textContent = 'INTERPRETANDO...';
+      if (btnPanelVoice) {
+        panelVoiceIcon.textContent = '⏳';
+        panelVoiceLabel.textContent = '...';
+      }
     } else {
-      btnFast.className = 'flex-1 h-10 px-2.5 rounded-lg bg-indigo-700 active:bg-indigo-800 text-white text-[12px] font-black flex items-center justify-center gap-1 shadow-sm';
       iconFast.textContent = '🎤';
       labelFast.textContent = state.pinned ? 'DICTAR CANTIDAD (IA)' : 'HABLAR (VOZ IA)';
+      if (btnPanelVoice) {
+        panelVoiceIcon.textContent = '🎤';
+        panelVoiceLabel.textContent = 'Voz IA';
+      }
     }
     return;
   }
 
-  // Navegador con Web Speech API: botón principal rápido + botón secundario IA
   btnIA.classList.remove('hidden');
+  if (btnPanelIA) btnPanelIA.classList.remove('hidden');
 
   if (state.isListeningFast) {
-    btnFast.className = 'flex-1 h-10 px-2.5 rounded-lg bg-red-600 text-white text-[12px] font-black flex items-center justify-center gap-1 ptt-recording';
+    btnFast.classList.add('is-recording', 'ptt-recording');
     iconFast.textContent = '🔴';
     labelFast.textContent = 'ESCUCHANDO...';
+    if (btnPanelVoice) {
+      btnPanelVoice.classList.add('is-recording', 'ptt-recording');
+      panelVoiceIcon.textContent = '🔴';
+      panelVoiceLabel.textContent = 'Stop';
+    }
   } else {
-    btnFast.className = 'flex-1 h-10 px-2.5 rounded-lg bg-blue-700 active:bg-blue-800 text-white text-[12px] font-black flex items-center justify-center gap-1 shadow-sm';
     iconFast.textContent = '🎤';
     labelFast.textContent = state.pinned ? 'DICTAR CANTIDAD' : 'VOZ RÁPIDA';
+    if (btnPanelVoice) {
+      panelVoiceIcon.textContent = '🎤';
+      panelVoiceLabel.textContent = 'Voz';
+    }
   }
 
   if (state.isRecordingIA) {
-    btnIA.className = 'shrink-0 h-10 px-2.5 rounded-lg bg-red-600 text-white text-[11.5px] font-black flex items-center justify-center gap-1 ptt-recording';
+    btnIA.classList.add('is-recording', 'ptt-recording');
     labelIA.textContent = 'STOP';
+    if (btnPanelIA) {
+      btnPanelIA.classList.add('is-recording', 'ptt-recording');
+      btnPanelIA.textContent = '🔴 Stop';
+    }
   } else if (state.isInterpretingIA) {
-    btnIA.className = 'shrink-0 h-10 px-2.5 rounded-lg bg-slate-700 text-white text-[11.5px] font-black flex items-center justify-center gap-1';
+    btnIA.classList.add('is-busy');
     labelIA.textContent = '...';
+    if (btnPanelIA) btnPanelIA.textContent = '⏳';
   } else {
-    btnIA.className = 'shrink-0 h-10 px-2.5 rounded-lg bg-indigo-700 active:bg-indigo-800 text-white text-[11.5px] font-black flex items-center justify-center gap-1';
     labelIA.textContent = 'IA';
+    if (btnPanelIA) btnPanelIA.textContent = '✨ IA';
   }
 }
 
@@ -2501,7 +2805,6 @@ function toggleFastSpeech() {
     const live = (finalTranscript + interim).trim();
     if (live) {
       showLiveVoiceBar('🎤 ' + live);
-      // Filtrado instantáneo en vivo mientras habla si no hay producto fijado
       if (!state.pinned) {
         const parsedLive = parsearVozLocal(live, false);
         if (parsedLive.busqueda) {
@@ -2582,7 +2885,6 @@ async function startIARecording() {
     state.audioChunks = [];
 
     const mimeType = pickAudioMimeType();
-    // Mono comprimido a 16 kbps para reducir 4x el peso y acelerar la subida
     const opts = mimeType
       ? { mimeType, audioBitsPerSecond: 16000 }
       : { audioBitsPerSecond: 16000 };
@@ -2690,6 +2992,19 @@ async function sendAudioToGemini(blob, mimeType) {
   }
 }
 
+function appendTermToPinnedExpr(signOp, cantidad, calculo) {
+  if (!state.pinned) return;
+  const termStr = (calculo && evaluarExpresionSegura(calculo) !== null)
+    ? String(calculo).replace(/\s+/g, '')
+    : formatQty(Math.abs(cantidad));
+  const cur = String(state.pinned.expr || '').replace(/[+\-*]+$/, '');
+  if (!cur) {
+    state.pinned.expr = signOp === '-' ? '-' + termStr : termStr;
+  } else {
+    state.pinned.expr = cur + signOp + termStr;
+  }
+}
+
 function applyVoiceCommand(cmd) {
   const { intencion, codigo_explicitado, busqueda, cantidad, calculo, condicion, zona, transcripcion } = cmd;
 
@@ -2704,46 +3019,43 @@ function applyVoiceCommand(cmd) {
     return;
   }
 
-  // Comandos sobre producto fijado (Paso 2)
   if (state.pinned) {
     if (intencion === 'CONFIRMAR') {
       savePinnedProduct(false);
       return;
     }
     if (intencion === 'BORRAR_ULTIMO') {
-      if (state.pinned.draft) state.pinned.draft = '';
-      else if (state.pinned.partials.length > 0) state.pinned.partials.pop();
-      checkPinnedDecimalWarning();
-      renderPinnedPanel();
+      const cur = String(state.pinned.expr || '');
+      const lastOpIdx = Math.max(cur.lastIndexOf('+'), cur.slice(1).lastIndexOf('-') + (cur.slice(1).lastIndexOf('-') >= 0 ? 1 : -1));
+      state.pinned.expr = lastOpIdx > 0 ? cur.slice(0, lastOpIdx) : '';
+      renderPinnedPanel({ syncInputVal: true });
       playBeep('stop');
       return;
     }
     if (intencion === 'SUMAR' && cantidad !== null) {
       if (condicion !== 'BUENO') state.pinned.condicion = condicion;
-      state.pinned.partials.push({ id: generateUUID(), value: roundNum(Math.abs(cantidad), 4), formula: calculo });
+      appendTermToPinnedExpr('+', cantidad, calculo);
       state.pinned.audioTexto = [state.pinned.audioTexto, transcripcion].filter(Boolean).join(' | ');
-      checkPinnedDecimalWarning();
-      renderPinnedPanel();
+      renderPinnedPanel({ syncInputVal: true });
       playBeep('success');
       showLiveVoiceBar(`🎤 +${formatQty(cantidad)}${calculo ? ' (' + calculo + ')' : ''}`);
       return;
     }
     if (intencion === 'RESTAR' && cantidad !== null) {
-      state.pinned.partials.push({ id: generateUUID(), value: -roundNum(Math.abs(cantidad), 4), formula: calculo });
+      appendTermToPinnedExpr('-', cantidad, calculo);
       state.pinned.audioTexto = [state.pinned.audioTexto, transcripcion].filter(Boolean).join(' | ');
-      checkPinnedDecimalWarning();
-      renderPinnedPanel();
+      renderPinnedPanel({ syncInputVal: true });
       playBeep('stop');
       showLiveVoiceBar(`🎤 -${formatQty(cantidad)}`);
       return;
     }
     if (intencion === 'REEMPLAZAR' && cantidad !== null) {
       if (condicion !== 'BUENO') state.pinned.condicion = condicion;
-      state.pinned.draft = '';
-      state.pinned.partials = [{ id: generateUUID(), value: roundNum(cantidad, 4), formula: calculo }];
+      state.pinned.expr = (calculo && evaluarExpresionSegura(calculo) !== null)
+        ? String(calculo).replace(/\s+/g, '')
+        : formatQty(cantidad);
       state.pinned.audioTexto = [state.pinned.audioTexto, transcripcion].filter(Boolean).join(' | ');
-      checkPinnedDecimalWarning();
-      renderPinnedPanel();
+      renderPinnedPanel({ syncInputVal: true });
       playBeep('success');
       showLiveVoiceBar(`🎤 Total = ${formatQty(cantidad)}`);
       return;
@@ -2753,10 +3065,11 @@ function applyVoiceCommand(cmd) {
     return;
   }
 
-  // Búsqueda en tabla (Caso A con cantidad o Caso B solo producto)
   if (codigo_explicitado || busqueda) {
-    state.searchQuery = busqueda || codigo_explicitado;
+    state.searchRaw = busqueda || codigo_explicitado;
+    state.searchQuery = state.searchRaw;
     state.searchExactCode = codigo_explicitado;
+    state.ignoreTypedQtyPrefix = false;
     state.resultLimit = 10;
     state.voicePending = cantidad !== null
       ? { quantity: cantidad, calculo: calculo || '', condicion: condicion || 'BUENO', audioTexto: transcripcion || '' }
@@ -2770,7 +3083,6 @@ function applyVoiceCommand(cmd) {
     showLiveVoiceBar(`🎤 "${transcripcion || state.searchQuery}"${qtyLabel}`);
     renderTable();
 
-    // Si hay coincidencia exacta única (código exacto o 1 resultado), pre-seleccionar y disparar log_producto
     const res = queryCatalogView();
     if (res.results.length === 1 && res.topExact) {
       pinProduct(res.results[0], {
@@ -2788,7 +3100,7 @@ function applyVoiceCommand(cmd) {
 }
 
 /* ============================================================================
- * 11. FOTOS COLABORATIVAS (CANVAS 1024px JPEG 0.72) Y MODALES
+ * 12. FOTOS COLABORATIVAS (CANVAS 1024px JPEG 0.72) Y MODALES
  * ============================================================================ */
 
 function triggerCamera(context) {
@@ -2900,6 +3212,11 @@ function closeModal(id) {
   document.getElementById(id).classList.add('hidden');
 }
 
+function getOpenModalElement() {
+  const modals = document.querySelectorAll('.modal-overlay:not(.hidden)');
+  return modals.length > 0 ? modals[modals.length - 1] : null;
+}
+
 function openSinCodigoModal(prefillDesc = '', prefillQty = '') {
   state.sinCodPhotoBase64 = '';
   document.getElementById('sincod-desc').value = prefillDesc;
@@ -3003,7 +3320,7 @@ function openPerfilModal() {
 }
 
 /* ============================================================================
- * 12. HELPERS DE LOGIN UI Y EVENT LISTENERS
+ * 13. HELPERS DE LOGIN UI Y EVENT LISTENERS
  * ============================================================================ */
 
 function showLoginError(msg) {
@@ -3026,7 +3343,6 @@ function logout() {
   if (state.resumenTimer) clearInterval(state.resumenTimer);
   state.session = null;
   state.pinned = null;
-  state.keypadOpen = false;
   clearSearchState();
   localStorage.removeItem(STORAGE_KEYS.SESSION);
 
@@ -3037,7 +3353,115 @@ function logout() {
   document.getElementById('login-screen').classList.remove('hidden');
 }
 
+function applyParsedSearch(rawValue, selectSingleOnEnter = false) {
+  const raw = String(rawValue || '').trim();
+  state.searchRaw = raw;
+  state.searchExactCode = null;
+  state.resultLimit = 10;
+
+  let nextQuery = raw;
+  if (!state.ignoreTypedQtyPrefix && raw) {
+    const parsed = parseTypedSearchWithQty(raw);
+    if (parsed.qty !== null && parsed.query) {
+      nextQuery = parsed.query;
+      state.voicePending = {
+        quantity: parsed.qty,
+        calculo: parsed.formula || '',
+        condicion: 'BUENO',
+        audioTexto: '',
+        fromTypedSearch: true
+      };
+      const fTxt = parsed.formula ? ` (${parsed.formula})` : '';
+      showLiveVoiceBar(`⌨ Cant. precargada: ${formatQty(parsed.qty)}${fTxt} · Filtrando: "${parsed.query}"`);
+    } else if (state.voicePending && state.voicePending.fromTypedSearch) {
+      state.voicePending = null;
+      showLiveVoiceBar('');
+    }
+  } else if (!raw && state.voicePending && state.voicePending.fromTypedSearch) {
+    state.voicePending = null;
+    showLiveVoiceBar('');
+  }
+
+  state.searchQuery = nextQuery;
+  if (state.activeTab !== 'conteo') switchTab('conteo');
+  else renderTable();
+
+  if (selectSingleOnEnter) {
+    const res = queryCatalogView();
+    if (res.results.length === 1) {
+      const vp = state.voicePending;
+      pinProduct(res.results[0], {
+        ronda: 1,
+        initialQty: vp ? vp.quantity : null,
+        initialFormula: vp ? vp.calculo : '',
+        initialCondicion: vp ? vp.condicion : 'BUENO',
+        audioTexto: vp ? vp.audioTexto : ''
+      });
+    }
+  }
+}
+
+function bindIAButtonEvents(btn) {
+  if (!btn) return;
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    if (state.isRecordingIA) {
+      stopIARecording();
+      return;
+    }
+    state.iaDownAt = Date.now();
+    startIARecording();
+  });
+  btn.addEventListener('pointerup', (e) => {
+    e.preventDefault();
+    if (state.isRecordingIA && Date.now() - state.iaDownAt > 350) {
+      stopIARecording();
+    }
+  });
+  btn.addEventListener('pointercancel', () => {
+    if (state.isRecordingIA && Date.now() - state.iaDownAt > 350) {
+      stopIARecording();
+    }
+  });
+}
+
 function bindEvents() {
+  // --- Transición responsive PC (>= 900px) <-> Celular (< 900px) ---
+  const onMediaChange = (e) => {
+    state.isDesktop = e.matches;
+    if (!state.keypadUserToggled) {
+      state.keypadOpen = !state.isDesktop;
+    }
+    const backdrop = document.getElementById('sheet-backdrop');
+    if (backdrop) {
+      backdrop.classList.toggle('hidden', !state.pinned || state.isDesktop);
+    }
+    if (state.pinned) {
+      syncKeypadAndInputMode({ focusOnSelect: false });
+    }
+  };
+  if (typeof desktopMql.addEventListener === 'function') {
+    desktopMql.addEventListener('change', onMediaChange);
+  } else if (typeof desktopMql.addListener === 'function') {
+    desktopMql.addListener(onMediaChange);
+  }
+
+  // --- Tecla global Esc (cierra modal abierto o panel seleccionado) ---
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      const openModalEl = getOpenModalElement();
+      if (openModalEl) {
+        e.preventDefault();
+        openModalEl.classList.add('hidden');
+        return;
+      }
+      if (state.pinned) {
+        e.preventDefault();
+        unpinProduct();
+      }
+    }
+  });
+
   // --- Login ---
   const loginPinInput = document.getElementById('login-pin');
   const togglePinBtn = document.getElementById('btn-toggle-pin');
@@ -3093,7 +3517,6 @@ function bindEvents() {
     showToast('✓ Catálogo actualizado.');
   });
 
-  // Refresco liviano de avance (resumen_bloque): primero vacía cola si existe, luego lee verdad del Sheet
   document.getElementById('btn-refresh-avance').addEventListener('click', async () => {
     if (!navigator.onLine) {
       showToast('Sin señal para consultar avance.');
@@ -3103,17 +3526,21 @@ function bindEvents() {
     await fetchResumenBloque(false);
   });
 
-  document.getElementById('btn-sync-status').addEventListener('click', () => {
+  const handleQueuePillClick = () => {
     if (!navigator.onLine) {
+      const totalQ = state.txQueue.length + state.offlineFotos.length + state.offlineSinCodigo.length;
       const extra = state.lastTxError ? ' | Último error: ' + state.lastTxError : '';
-      showToast('Sin conexión. Conteos guardados en local.' + extra);
+      showToast(`🟠 ${totalQ} en cola guardados en este dispositivo.` + extra);
       return;
     }
     if (state.txQueue.length > 0 && state.lastTxError) {
       showToast('Reintentando... último error: ' + state.lastTxError);
     }
     processTxQueue(true);
-  });
+  };
+
+  document.getElementById('btn-sync-status').addEventListener('click', handleQueuePillClick);
+  document.getElementById('btn-queue-pill').addEventListener('click', handleQueuePillClick);
 
   document.getElementById('supervisor-store-select').addEventListener('change', async (e) => {
     if (!state.session || state.session.rol !== 'SUPERVISOR') return;
@@ -3127,56 +3554,68 @@ function bindEvents() {
     }
   });
 
-  // --- Contexto y Filtros rápidos ---
+  // --- Contexto y Segmented Control ---
   document.getElementById('select-familia').addEventListener('change', (e) => {
     state.familiaActiva = e.target.value;
     state.resultLimit = 10;
     localStorage.setItem(STORAGE_KEYS.FAMILIA_ACTIVA, state.familiaActiva);
-    renderFilterChips();
-    renderTable();
+    if (state.activeTab === 'conteo') renderTable();
+    else renderFilterChips();
   });
 
   document.getElementById('filter-chips-bar').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-filter]');
     if (!btn) return;
-    state.activeFilter = btn.getAttribute('data-filter');
+    const nextFilter = btn.getAttribute('data-filter');
+    if (nextFilter === state.activeFilter) return;
+    state.activeFilter = nextFilter;
     state.resultLimit = 10;
-    renderFilterChips();
-    renderTable();
+    if (state.activeTab === 'conteo') renderTable();
+    else renderFilterChips();
   });
 
   document.getElementById('btn-tab-conteo').addEventListener('click', () => switchTab('conteo'));
   document.getElementById('btn-tab-reconteo').addEventListener('click', () => switchTab('reconteo'));
 
   document.getElementById('btn-clear-voice-bar').addEventListener('click', () => {
+    const wasTyped = Boolean(state.voicePending && state.voicePending.fromTypedSearch);
     state.voicePending = null;
     showLiveVoiceBar('');
+    if (wasTyped && state.searchRaw) {
+      state.ignoreTypedQtyPrefix = true;
+      state.searchQuery = state.searchRaw;
+    }
     renderTable();
   });
 
   document.getElementById('btn-toast-undo').addEventListener('click', undoLastSavedCount);
 
-  // --- Buscador en vivo por teclado ---
+  // --- Buscador con debounce (~90ms) + soporte "cantidad + producto" ---
   const searchInput = document.getElementById('search-input');
   const clearSearchBtn = document.getElementById('btn-clear-search');
 
-  const applySearchInput = () => {
-    const q = searchInput.value.trim();
-    state.searchQuery = q;
-    state.searchExactCode = null;
-    state.resultLimit = 10;
-    if (q) clearSearchBtn.classList.remove('hidden');
-    else clearSearchBtn.classList.add('hidden');
-    if (state.activeTab !== 'conteo') switchTab('conteo');
-    renderTable();
-  };
+  searchInput.addEventListener('input', () => {
+    state.lastSearchInputAt = Date.now();
+    state.ignoreTypedQtyPrefix = false;
+    const val = searchInput.value;
+    clearSearchBtn.classList.toggle('hidden', !val.trim());
 
-  searchInput.addEventListener('input', applySearchInput);
+    if (state.searchDebounceTimer) clearTimeout(state.searchDebounceTimer);
+    state.searchDebounceTimer = setTimeout(() => {
+      state.searchDebounceTimer = null;
+      applyParsedSearch(searchInput.value, false);
+    }, CONFIG.SEARCH_DEBOUNCE_MS);
+  });
+
   searchInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      applySearchInput();
-      searchInput.blur();
+      if (state.searchDebounceTimer) {
+        clearTimeout(state.searchDebounceTimer);
+        state.searchDebounceTimer = null;
+      }
+      applyParsedSearch(searchInput.value, true);
+      if (!state.isDesktop) searchInput.blur();
     }
   });
 
@@ -3187,34 +3626,19 @@ function bindEvents() {
   });
 
   document.getElementById('btn-text-search').addEventListener('click', () => {
-    applySearchInput();
-    searchInput.blur();
+    if (state.searchDebounceTimer) {
+      clearTimeout(state.searchDebounceTimer);
+      state.searchDebounceTimer = null;
+    }
+    applyParsedSearch(searchInput.value, false);
+    if (!state.isDesktop) searchInput.blur();
   });
 
-  // --- Motor de voz híbrido ---
+  // --- Motor de voz híbrido (Dock principal + Panel/Sheet) ---
   document.getElementById('btn-voice-fast').addEventListener('click', toggleFastSpeech);
-
-  const btnIA = document.getElementById('btn-voice-ia');
-  btnIA.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    if (state.isRecordingIA) {
-      stopIARecording();
-      return;
-    }
-    state.iaDownAt = Date.now();
-    startIARecording();
-  });
-  btnIA.addEventListener('pointerup', (e) => {
-    e.preventDefault();
-    if (state.isRecordingIA && Date.now() - state.iaDownAt > 350) {
-      stopIARecording();
-    }
-  });
-  btnIA.addEventListener('pointercancel', () => {
-    if (state.isRecordingIA && Date.now() - state.iaDownAt > 350) {
-      stopIARecording();
-    }
-  });
+  document.getElementById('btn-panel-voice').addEventListener('click', toggleFastSpeech);
+  bindIAButtonEvents(document.getElementById('btn-voice-ia'));
+  bindIAButtonEvents(document.getElementById('btn-panel-ia'));
 
   // --- Delegación en tabla compacta ---
   document.getElementById('view-conteo').addEventListener('click', (e) => {
@@ -3241,7 +3665,18 @@ function bindEvents() {
     }
     if (action === 'open-log' && code) {
       e.stopPropagation();
-      fetchLogProducto(code, 'modal');
+      const item = state.catalogoMap.get(code);
+      if (item) {
+        const vp = state.voicePending;
+        pinProduct(item, {
+          ronda: 1,
+          initialQty: vp ? vp.quantity : null,
+          initialFormula: vp ? vp.calculo : '',
+          initialCondicion: vp ? vp.condicion : 'BUENO',
+          audioTexto: vp ? vp.audioTexto : '',
+          scrollHistory: !state.isDesktop
+        });
+      }
       return;
     }
     if (action === 'quick-save-voice' && code) {
@@ -3282,14 +3717,12 @@ function bindEvents() {
     if (action === 'expand-maestro') {
       state.includeAllMaestro = true;
       state.resultLimit = 10;
-      renderFilterChips();
       renderTable();
       return;
     }
     if (action === 'collapse-maestro') {
       state.includeAllMaestro = false;
       state.resultLimit = 10;
-      renderFilterChips();
       renderTable();
       return;
     }
@@ -3310,14 +3743,85 @@ function bindEvents() {
     pinProduct(item, { ronda: 2, ubicacionesRonda1: entry ? entry.ubicaciones_ronda1 : [] });
   });
 
-  // --- Paso 2 (Producto Fijado + Log + Zonas) ---
+  // --- Panel Derecho (PC) / Bottom Sheet deslizable (Celular) ---
   document.getElementById('btn-unpin').addEventListener('click', unpinProduct);
+  document.getElementById('sheet-backdrop').addEventListener('click', unpinProduct);
   document.getElementById('btn-confirmar-cero').addEventListener('click', () => savePinnedProduct(true));
 
-  document.getElementById('btn-toggle-pinned-log').addEventListener('click', () => {
+  // Gesto swipe-down para deslizar y cerrar el Bottom Sheet en móvil (< 900px)
+  const sheetGrabber = document.getElementById('sheet-grabber');
+  let sheetTouchStartY = null;
+  sheetGrabber.addEventListener('touchstart', (e) => {
+    if (state.isDesktop || !e.touches || !e.touches[0]) return;
+    sheetTouchStartY = e.touches[0].clientY;
+  }, { passive: true });
+  sheetGrabber.addEventListener('touchend', (e) => {
+    if (sheetTouchStartY === null || state.isDesktop) return;
+    const endY = (e.changedTouches && e.changedTouches[0]) ? e.changedTouches[0].clientY : sheetTouchStartY;
+    if (endY - sheetTouchStartY > 55) {
+      unpinProduct();
+    }
+    sheetTouchStartY = null;
+  }, { passive: true });
+
+  // Entrada física / nativa de cantidad (#pinned-qty-input)
+  const qtyInput = document.getElementById('pinned-qty-input');
+
+  qtyInput.addEventListener('keydown', (e) => {
     if (!state.pinned) return;
-    state.pinned.logExpanded = !state.pinned.logExpanded;
-    renderPinnedLogBanner();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      savePinnedProduct(false);
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      unpinProduct();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    const navKeys = ['Backspace', 'Delete', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Tab'];
+    if (navKeys.includes(e.key)) return;
+
+    if (e.key === '.' || e.key === ',') {
+      if (state.pinned.item.dec === 0) {
+        e.preventDefault();
+        playBeep('error');
+        showToast(`La unidad ${state.pinned.item.u} solo admite enteros.`);
+        return;
+      }
+      if (e.key === ',') {
+        e.preventDefault();
+        const start = qtyInput.selectionStart || qtyInput.value.length;
+        const end = qtyInput.selectionEnd || qtyInput.value.length;
+        qtyInput.value = qtyInput.value.slice(0, start) + '.' + qtyInput.value.slice(end);
+        qtyInput.setSelectionRange(start + 1, start + 1);
+        state.pinned.expr = qtyInput.value;
+        updatePinnedLiveTotalsUI();
+      }
+      return;
+    }
+
+    if (!/^[0-9+\-*×()]$/.test(e.key)) {
+      e.preventDefault();
+    }
+  });
+
+  qtyInput.addEventListener('input', () => {
+    if (!state.pinned) return;
+    let cleaned = qtyInput.value.replace(/,/g, '.').replace(/×/g, '*');
+    if (state.pinned.item.dec === 0 && cleaned.includes('.')) {
+      cleaned = cleaned.replace(/\./g, '');
+      playBeep('error');
+      showToast(`La unidad ${state.pinned.item.u} solo admite enteros.`);
+    }
+    cleaned = cleaned.replace(/[^0-9.+\-*()]/g, '');
+    if (cleaned !== qtyInput.value) {
+      qtyInput.value = cleaned;
+    }
+    state.pinned.expr = cleaned;
+    updatePinnedLiveTotalsUI();
   });
 
   document.getElementById('btn-pinned-photo').addEventListener('click', () => {
@@ -3339,16 +3843,6 @@ function bindEvents() {
     renderPinnedPanel();
   });
 
-  document.getElementById('pinned-partials').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-remove-partial]');
-    if (!btn || !state.pinned) return;
-    const id = btn.getAttribute('data-remove-partial');
-    state.pinned.partials = state.pinned.partials.filter((p) => p.id !== id);
-    vibrate(15);
-    checkPinnedDecimalWarning();
-    renderPinnedPanel();
-  });
-
   document.getElementById('pinned-zonas-chips').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-zona-chip]');
     if (!btn) return;
@@ -3362,6 +3856,13 @@ function bindEvents() {
     setTimeout(() => document.getElementById('input-nueva-zona').focus(), 40);
   });
 
+  document.getElementById('input-nueva-zona').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      document.getElementById('btn-save-zona').click();
+    }
+  });
+
   document.getElementById('btn-save-zona').addEventListener('click', () => {
     const val = document.getElementById('input-nueva-zona').value.trim();
     if (!val) return;
@@ -3369,33 +3870,22 @@ function bindEvents() {
     closeModal('modal-zona');
   });
 
-  // --- Teclado exclusivo 123 ---
-  document.getElementById('btn-open-keypad').addEventListener('click', () => {
+  // --- Toggle Teclado Numérico 123 / ⌨ (preserva state.pinned.expr) ---
+  document.getElementById('btn-toggle-keypad').addEventListener('click', () => {
     if (!state.pinned) return;
-    state.keypadOpen = true;
-    renderPinnedPanel();
-  });
-
-  document.getElementById('btn-back-to-voice').addEventListener('click', () => {
-    state.keypadOpen = false;
-    renderDockMode();
-  });
-
-  document.getElementById('btn-keypad-clear').addEventListener('click', () => {
-    if (!state.pinned) return;
-    state.pinned.draft = '';
-    checkPinnedDecimalWarning();
-    renderPinnedPanel();
+    state.keypadUserToggled = true;
+    state.keypadOpen = !state.keypadOpen;
+    syncKeypadAndInputMode({ focusAfterToggle: true });
   });
 
   document.getElementById('numeric-keypad-grid').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-num-key]');
-    if (!btn) return;
+    if (!btn || btn.disabled) return;
     handleKeypadPress(btn.getAttribute('data-num-key'));
   });
 
+  document.getElementById('btn-panel-save').addEventListener('click', () => savePinnedProduct(false));
   document.getElementById('btn-keypad-save').addEventListener('click', () => savePinnedProduct(false));
-  document.getElementById('btn-quick-save').addEventListener('click', () => savePinnedProduct(false));
 
   // --- Modal Log Producto ---
   document.getElementById('btn-modal-log-contar').addEventListener('click', () => {
@@ -3452,7 +3942,6 @@ async function initApp() {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  // Identidad de dispositivo
   state.deviceId = getOrCreateDeviceId();
   state.deviceAlias = localStorage.getItem(STORAGE_KEYS.DEVICE_ALIAS) || '';
   state.deviceInfo = await detectDeviceInfo();
@@ -3462,7 +3951,6 @@ async function initApp() {
     document.getElementById('login-device-alias').value = state.deviceAlias;
   }
 
-  // URL del servidor (vacía por defecto)
   state.apiUrl = localStorage.getItem(STORAGE_KEYS.API_URL) || CONFIG.API_URL || '';
   const urlInput = document.getElementById('login-api-url');
   const urlSaved = document.getElementById('login-url-saved');
@@ -3476,7 +3964,6 @@ async function initApp() {
     btnToggleUrl.classList.remove('hidden');
   }
 
-  // Zonas y familia
   try {
     const savedZonas = JSON.parse(localStorage.getItem(STORAGE_KEYS.ZONAS) || 'null');
     if (Array.isArray(savedZonas) && savedZonas.length > 0) state.zonas = savedZonas;
@@ -3490,9 +3977,11 @@ async function initApp() {
   await loadAuxOfflineQueues();
   bindEvents();
 
-  // Restaurar sesión cacheada si existe
   const savedSessionRaw = localStorage.getItem(STORAGE_KEYS.SESSION);
-  const cachedCatalog = await idbGet('catalogo_cache');
+  const [cachedCatalog, cachedAcum] = await Promise.all([
+    idbGet('catalogo_cache'),
+    idbGet('acumulado_cache')
+  ]);
 
   if (!navigator.onLine && savedSessionRaw && cachedCatalog) {
     document.getElementById('login-offline-hint').classList.remove('hidden');
@@ -3500,12 +3989,11 @@ async function initApp() {
 
   if (savedSessionRaw && cachedCatalog && state.apiUrl) {
     try {
-      state.session = JSON.parse(savedSessionRaw);
+      const parsedSession = JSON.parse(savedSessionRaw);
+      state.session = parsedSession;
       state.familias = cachedCatalog.familias || [];
       state.colaReconteo = cachedCatalog.cola_reconteo || [];
-      state.acumuladoMap = normalizeServerMap(
-        cachedCatalog.acumulado_map || cachedCatalog.acumulado_tienda || {}
-      );
+      state.acumuladoMap = resolveCachedAcumuladoMap(cachedAcum, cachedCatalog, parsedSession);
       indexCatalog(cachedCatalog.catalogo || []);
       enterMainApp();
 

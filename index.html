@@ -3,52 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#1d4ed8">
+  <meta name="theme-color" content="#1D4ED8">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <script src="https://cdn.tailwindcss.com"></script>
-  <style>
-    html, body {
-      height: 100dvh;
-      width: 100%;
-      margin: 0;
-      padding: 0;
-      overflow: hidden;
-      background-color: #ffffff;
-      color: #0f172a;
-      -webkit-tap-highlight-color: transparent;
-      touch-action: manipulation;
-      font-size: 12.5px;
-    }
-    .no-select {
-      -webkit-user-select: none;
-      user-select: none;
-    }
-    .line-clamp-2 {
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
-      overflow: hidden;
-    }
-    @keyframes pttPulse {
-      0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.55); }
-      50% { box-shadow: 0 0 0 8px rgba(220, 38, 38, 0); }
-    }
-    .ptt-recording {
-      animation: pttPulse 1.05s infinite;
-    }
-    ::-webkit-scrollbar {
-      width: 5px;
-    }
-    ::-webkit-scrollbar-thumb {
-      background: #94a3b8;
-      border-radius: 9999px;
-    }
-  </style>
+  <link rel="stylesheet" href="./styles.css">
 </head>
-<body class="bg-white text-slate-900 font-sans antialiased">
+<body>
 
   <!-- Input oculto de cámara para fotos colaborativas y artículos sin código -->
   <input type="file" id="camera-input" accept="image/*" capture="environment" class="hidden">
@@ -56,60 +18,50 @@
   <!-- ===================================================================== -->
   <!-- PANTALLA 1: LOGIN POR CLAVE/PIN ALFANUMÉRICO, URL Y ALIAS DE EQUIPO   -->
   <!-- ===================================================================== -->
-  <section id="login-screen" class="h-[100dvh] w-full flex flex-col justify-center bg-white px-4 py-4 overflow-y-auto">
-    <div class="max-w-sm w-full mx-auto space-y-3.5">
-      <div class="text-center">
-        <div class="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-slate-900 text-white text-lg font-black mb-1">
-          IA
-        </div>
-        <h1 class="text-base font-black tracking-tight text-slate-900">INVENTARIO FÍSICO IA</h1>
-        <p class="text-[10.5px] font-semibold text-slate-600">Ferretería &amp; Estructuras • Voz Híbrida + Colaborativo</p>
+  <section id="login-screen" class="login-screen">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="login-logo">IA</div>
+        <h1 class="login-title">INVENTARIO FÍSICO IA</h1>
+        <p class="login-subtitle">Ferretería &amp; Estructuras · Voz Híbrida + Colaborativo</p>
       </div>
 
       <!-- URL Web App (GAS) -->
-      <div class="border border-slate-300 rounded-lg p-2.5 bg-slate-50">
-        <div class="flex items-center justify-between mb-1">
-          <label for="login-api-url" class="text-[10px] font-extrabold uppercase tracking-wider text-slate-700">
-            URL Web App (Google Apps Script)
-          </label>
-          <button type="button" id="btn-toggle-url" class="text-[10.5px] font-bold text-blue-700 underline hidden">
-            Cambiar URL
-          </button>
+      <div class="field-group">
+        <div class="field-header">
+          <label for="login-api-url" class="field-label">URL Web App (Apps Script)</label>
+          <button type="button" id="btn-toggle-url" class="link-btn hidden">Cambiar URL</button>
         </div>
         <input
           id="login-api-url"
           type="url"
           placeholder="https://script.google.com/macros/s/.../exec"
           autocomplete="off"
-          class="w-full h-9 px-2.5 text-xs font-medium text-slate-900 bg-white border border-slate-400 rounded-lg focus:outline-none focus:border-blue-700"
+          class="input-control"
         >
-        <p id="login-url-saved" class="hidden text-[10.5px] font-semibold text-green-700 truncate mt-1"></p>
+        <p id="login-url-saved" class="url-saved-text truncate hidden"></p>
       </div>
 
       <!-- Alias / Nombre de equipo -->
-      <div class="border border-slate-300 rounded-lg p-2.5 bg-slate-50 space-y-1">
-        <div class="flex items-center justify-between">
-          <label for="login-device-alias" class="text-[10px] font-extrabold uppercase tracking-wider text-slate-700">
-            Nombre / Alias de equipo
-          </label>
-          <span id="login-device-id" class="text-[10px] font-black text-slate-500">DEV-000000</span>
+      <div class="field-group">
+        <div class="field-header">
+          <label for="login-device-alias" class="field-label">Nombre / Alias de equipo</label>
+          <span id="login-device-id" class="field-meta tabular-nums">DEV-000000</span>
         </div>
         <input
           id="login-device-alias"
           type="text"
           maxlength="24"
-          placeholder="Ej. CEL-T2-01, MOTO-JUAN"
+          placeholder="Ej. CEL-T2-01, PC-MOSTRADOR"
           autocomplete="off"
-          class="w-full h-9 px-2.5 text-xs font-bold text-slate-900 bg-white border border-slate-400 rounded-lg focus:outline-none focus:border-blue-700"
+          class="input-control"
         >
       </div>
 
       <!-- Clave / PIN alfanumérico (4 a 16 caracteres) -->
-      <div class="space-y-1">
-        <label for="login-pin" class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-700">
-          Clave / PIN de acceso (4 a 16 caracteres)
-        </label>
-        <div class="flex items-center gap-1.5">
+      <div class="field-group">
+        <label for="login-pin" class="field-label">Clave / PIN de acceso (4 a 16 caracteres)</label>
+        <div class="input-pin-row">
           <input
             id="login-pin"
             type="password"
@@ -119,60 +71,56 @@
             autocapitalize="off"
             spellcheck="false"
             placeholder="Ingresa tu clave o PIN"
-            class="flex-1 h-10 px-3 text-sm font-black tracking-wider text-slate-900 bg-white border-2 border-slate-900 rounded-lg focus:outline-none focus:border-blue-700"
+            class="input-control input-pin"
           >
           <button
             type="button"
             id="btn-toggle-pin"
             aria-label="Mostrar u ocultar clave"
-            class="shrink-0 h-10 w-10 rounded-lg border border-slate-400 bg-slate-100 active:bg-slate-200 text-base font-black text-slate-900 flex items-center justify-center"
+            class="icon-square-btn"
           >
             👁
           </button>
         </div>
-        <p class="text-[10px] font-semibold text-slate-500">Admite letras y números (entre 4 y 16 caracteres).</p>
-        <p id="login-error" class="hidden text-center text-xs font-bold text-red-700 bg-red-50 border border-red-300 rounded-lg px-2.5 py-1.5"></p>
+        <p class="field-hint">Admite letras y números (entre 4 y 16 caracteres).</p>
+        <p id="login-error" class="alert-box alert-error hidden"></p>
       </div>
 
-      <button
-        type="button"
-        id="btn-login-submit"
-        class="w-full h-11 rounded-lg bg-slate-900 active:bg-slate-700 text-white text-sm font-black tracking-wide disabled:opacity-50"
-      >
+      <button type="button" id="btn-login-submit" class="btn-primary-lg">
         INGRESAR A INVENTARIO
       </button>
 
-      <p id="login-offline-hint" class="hidden text-center text-[10.5px] font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1.5">
+      <p id="login-offline-hint" class="alert-box alert-warn hidden">
         Sin conexión: puedes ingresar con tu última clave validada usando el catálogo local.
       </p>
     </div>
   </section>
 
   <!-- ===================================================================== -->
-  <!-- PANTALLA 2: APLICACIÓN PRINCIPAL ERP COMPACTO (FLEXBOX FIJO 100dvh)   -->
+  <!-- PANTALLA 2: APLICACIÓN PRINCIPAL RESPONSIVE (PC SPLIT / MÓVIL SHEET)  -->
   <!-- ===================================================================== -->
-  <div id="app-shell" class="hidden h-[100dvh] w-full flex flex-col overflow-hidden bg-white">
+  <div id="app-shell" class="app-shell hidden" data-store-theme="t2" data-has-selection="false">
 
-    <!-- 1. CABECERA COMPACTA (12.5–13.5px) CON ESTADO DE COLA EN VIVO -->
-    <header id="top-header" class="shrink-0 bg-blue-700 text-white px-2 py-1 shadow-sm">
-      <div class="flex items-center justify-between gap-1">
-        <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-1.5">
-            <span id="header-store-label" class="text-[13px] font-black tracking-wide uppercase truncate leading-tight">TIENDA 2</span>
-            <span id="header-bloque-badge" class="shrink-0 text-[9.5px] font-extrabold bg-white/20 px-1.5 py-0.5 rounded">SIN BLOQUE</span>
+    <!-- 1. CABECERA COMPACTA CON ESTADO DE COLA EN VIVO -->
+    <header id="top-header" class="top-header">
+      <div class="top-header-inner">
+        <div class="header-left">
+          <div class="header-title-row">
+            <span id="header-store-label" class="store-label truncate">TIENDA 2</span>
+            <span id="header-bloque-badge" class="bloque-pill">SIN BLOQUE</span>
           </div>
-          <div class="flex items-center gap-1.5 mt-0.5">
+          <div class="header-sub-row">
             <button
               type="button"
               id="btn-open-perfil"
               title="Editar alias de equipo / perfil"
-              class="text-[10px] font-semibold text-white/95 underline decoration-white/40 truncate max-w-[160px] text-left"
+              class="perfil-link truncate"
             >
               <span id="header-user-label">Operador</span> · <span id="header-device-alias">CEL</span>
             </button>
             <select
               id="supervisor-store-select"
-              class="hidden text-[10px] font-extrabold bg-white text-slate-900 rounded px-1 py-0.5 border border-slate-300"
+              class="sup-select hidden"
               aria-label="Seleccionar almacén"
             >
               <option value="TIENDA_2_FERRETERIA">T2</option>
@@ -182,22 +130,20 @@
           </div>
         </div>
 
-        <div class="flex items-center gap-1 shrink-0">
-          <!-- Indicador discreto de cola / sincronización (tocar para reintentar) -->
+        <div class="header-actions">
           <button
             type="button"
             id="btn-sync-status"
             title="Estado de envío (tocar para reintentar)"
-            class="h-7 px-2 rounded bg-white/15 active:bg-white/30 text-white text-[10px] font-extrabold flex items-center gap-1"
+            class="header-btn tabular-nums"
           >
             <span id="sync-status-text">🟢 Al día</span>
           </button>
-          <!-- Refresco liviano de avance (resumen_bloque) -->
           <button
             type="button"
             id="btn-refresh-avance"
             title="Actualizar avance del bloque"
-            class="h-7 w-7 rounded bg-white/15 active:bg-white/30 text-white text-sm font-black flex items-center justify-center"
+            class="header-btn header-btn-icon"
           >
             ↻
           </button>
@@ -205,7 +151,7 @@
             type="button"
             id="btn-logout"
             title="Cerrar sesión"
-            class="h-7 px-1.5 rounded bg-white/15 active:bg-white/30 text-white text-[10px] font-extrabold uppercase flex items-center justify-center"
+            class="header-btn"
           >
             Salir
           </button>
@@ -213,339 +159,271 @@
       </div>
     </header>
 
-    <!-- 2. BARRA COMPACTA DE CONTEXTO Y FILTROS RÁPIDOS -->
-    <div id="context-bar" class="shrink-0 bg-slate-100 border-b border-slate-300 px-2 py-1 space-y-1">
-      <!-- Fila A: Familia + Pestañas Conteo / Reconteo -->
-      <div class="flex items-center gap-1">
-        <select
-          id="select-familia"
-          aria-label="Familia activa"
-          class="flex-1 min-w-0 h-7 px-1.5 bg-white text-slate-900 text-[11px] font-bold border border-slate-400 rounded focus:border-slate-900 focus:outline-none"
-        >
-          <option value="TODAS">Familia: TODAS</option>
-        </select>
-        <button
-          type="button"
-          id="btn-tab-conteo"
-          class="shrink-0 h-7 px-2 rounded bg-slate-900 text-white text-[10px] font-extrabold uppercase"
-        >
-          Conteo
-        </button>
-        <button
-          type="button"
-          id="btn-tab-reconteo"
-          class="hidden shrink-0 h-7 px-2 rounded bg-red-600 active:bg-red-700 text-white text-[10px] font-black uppercase border border-red-800"
-        >
-          Reconteo (0)
-        </button>
-      </div>
-
-      <!-- Fila B: Chips de filtro rápido (Todos · Pendientes · Ya contados) -->
-      <div id="filter-chips-bar" class="flex items-center gap-1 no-select">
-        <button type="button" data-filter="todos" class="filter-chip flex-1 h-7 px-1.5 rounded border text-[10.5px] font-black truncate">
-          Todos (0)
-        </button>
-        <button type="button" data-filter="pendientes" class="filter-chip flex-1 h-7 px-1.5 rounded border text-[10.5px] font-black truncate">
-          Pendientes (0)
-        </button>
-        <button type="button" data-filter="contados" class="filter-chip flex-1 h-7 px-1.5 rounded border text-[10.5px] font-black truncate">
-          Ya contados (0)
-        </button>
-      </div>
-    </div>
-
-    <!-- FRANJA EN VIVO DE VOZ / BÚSQUEDA (SOLO VISIBLE CUANDO HAY TRANSCRIPCIÓN O CANTIDAD DETECTADA) -->
-    <div id="live-voice-bar" class="hidden shrink-0 bg-blue-50 border-b border-blue-300 px-2 py-1 flex items-center justify-between gap-2">
-      <span id="live-voice-text" class="text-[11px] font-extrabold text-blue-950 truncate flex-1"></span>
-      <button type="button" id="btn-clear-voice-bar" class="shrink-0 h-6 w-6 text-blue-900 font-black text-xs flex items-center justify-center">✕</button>
-    </div>
-
-    <!-- BANNER TOAST CON DESHACER (EN FLUJO FLEX, COMPACTO) -->
-    <div id="toast-bar" class="hidden shrink-0 bg-slate-900 text-white px-2.5 py-1 flex items-center justify-between gap-2 border-b-2 border-green-500">
-      <span id="toast-message" class="text-[11px] font-bold leading-tight flex-1"></span>
-      <button
-        type="button"
-        id="btn-toast-undo"
-        class="hidden shrink-0 h-6 px-2 rounded bg-amber-400 active:bg-amber-500 text-slate-950 text-[10px] font-black uppercase"
-      >
-        Deshacer
-      </button>
-    </div>
-
-    <!-- 3. ÁREA PRINCIPAL SCROLLEABLE (TABLA ALTA DENSIDAD / RECONTEO) -->
-    <main class="flex-1 min-h-0 flex flex-col overflow-hidden bg-white">
-      <div id="view-conteo" class="flex-1 overflow-y-auto px-1.5 py-1.5 space-y-1.5"></div>
-      <div id="view-reconteo" class="hidden flex-1 overflow-y-auto px-1.5 py-1.5 space-y-1.5"></div>
-    </main>
-
-    <!-- 4. PANEL ANCLADO PASO 2 (PRODUCTO SELECCIONADO + LOG EN VIVO + CHIPS ZONA) -->
-    <section id="pinned-panel" class="hidden shrink-0 border-t-2 border-green-700 bg-green-50 px-2 py-1.5 space-y-1">
-      <!-- Aviso de Reconteo Ronda 2 -->
-      <div id="pinned-reconteo-bar" class="hidden flex items-center justify-between gap-1.5 bg-red-100 border border-red-400 rounded px-2 py-1">
-        <div class="min-w-0">
-          <p class="text-[10px] font-black text-red-900 uppercase">RECONTEO • RONDA 2</p>
-          <p id="pinned-reconteo-ubics" class="text-[10px] font-bold text-red-800 truncate"></p>
-        </div>
-        <button
-          type="button"
-          id="btn-confirmar-cero"
-          class="shrink-0 h-7 px-2 rounded bg-red-700 active:bg-red-800 text-white text-[10px] font-black"
-        >
-          Confirmar 0
-        </button>
-      </div>
-
-      <!-- Encabezado compacto del Producto Fijado -->
-      <div class="flex items-start justify-between gap-1">
-        <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-1 flex-wrap">
-            <span id="pinned-codigo" class="text-[10px] font-black bg-slate-900 text-white px-1.5 py-0.5 rounded">000000</span>
-            <span id="pinned-unidad" class="text-[10.5px] font-black bg-amber-300 text-slate-950 border border-slate-900 px-1.5 py-0.5 rounded">UND</span>
-            <span id="pinned-dec-badge" class="text-[9.5px] font-bold text-slate-700 bg-white border border-slate-300 px-1 py-0.5 rounded">Enteros</span>
-            <span id="pinned-stock-badge" class="hidden text-[9.5px] font-bold text-slate-500 bg-slate-100 border border-slate-300 px-1 py-0.5 rounded">Sist: 0</span>
-            <span id="pinned-inactivo-badge" class="hidden text-[9.5px] font-black bg-red-600 text-white px-1 py-0.5 rounded">INACT</span>
-          </div>
-          <p id="pinned-desc" class="text-[11.5px] font-black text-slate-900 leading-tight mt-0.5 line-clamp-2"></p>
-          <p id="pinned-meta" class="text-[10px] font-semibold text-slate-500 truncate"></p>
+    <!-- 2. BARRA DE CONTEXTO + SEGMENTED CONTROL + INDICADOR DISCRETO EN COLA -->
+    <div id="context-bar" class="context-bar">
+      <div class="context-bar-inner">
+        <div class="context-row-top">
+          <select id="select-familia" aria-label="Familia activa" class="familia-select">
+            <option value="TODAS">Familia: TODAS</option>
+          </select>
+          <button type="button" id="btn-tab-conteo" class="tab-pill is-active">Conteo</button>
+          <button type="button" id="btn-tab-reconteo" class="tab-pill tab-pill-reconteo hidden">Reconteo (0)</button>
         </div>
 
-        <div class="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            id="btn-pinned-photo"
-            class="h-7 px-1.5 rounded border text-[10px] font-black flex items-center justify-center"
-          >
-            📷
-          </button>
-          <button
-            type="button"
-            id="btn-pinned-price"
-            class="hidden h-7 w-7 rounded bg-slate-900 active:bg-slate-700 text-amber-300 text-[11px] font-black flex items-center justify-center"
-            title="Sugerir precio (Supervisor)"
-          >
-            S/
-          </button>
-          <button
-            type="button"
-            id="btn-unpin"
-            title="Cancelar producto"
-            class="h-7 w-7 rounded bg-white border border-slate-400 active:bg-slate-200 text-slate-900 text-xs font-black flex items-center justify-center"
-          >
-            ✕
-          </button>
-        </div>
-      </div>
-
-      <!-- Banner colaborativo en vivo (log_producto): "Ya contado: 25 (2 tomas)" -->
-      <div id="pinned-log-banner" class="hidden bg-blue-50 border border-blue-400 rounded px-2 py-1 space-y-1">
-        <button
-          type="button"
-          id="btn-toggle-pinned-log"
-          class="w-full flex items-center justify-between gap-1 text-left"
-        >
-          <span id="pinned-log-summary" class="text-[10.5px] font-black text-blue-950 truncate">Ya contado: 0</span>
-          <span id="pinned-log-chevron" class="text-[10px] font-black text-blue-800 shrink-0">▾</span>
-        </button>
-        <div id="pinned-log-list" class="hidden border-t border-blue-200 pt-1 space-y-0.5 max-h-24 overflow-y-auto text-[10px] font-semibold text-slate-800"></div>
-      </div>
-
-      <!-- Advertencia si voz devolvió decimales en unidad entera -->
-      <div id="pinned-dec-warning" class="hidden bg-amber-100 border border-amber-500 text-amber-950 rounded px-2 py-0.5 text-[10px] font-extrabold"></div>
-
-      <!-- Selector rápido de Condición -->
-      <div id="pinned-condiciones" class="grid grid-cols-4 gap-1 no-select">
-        <button type="button" data-cond="BUENO" class="cond-btn h-6 rounded border text-[10px] font-black">BUENO</button>
-        <button type="button" data-cond="DAÑADO" class="cond-btn h-6 rounded border text-[10px] font-black">DAÑADO</button>
-        <button type="button" data-cond="RETAZO" class="cond-btn h-6 rounded border text-[10px] font-black">RETAZO</button>
-        <button type="button" data-cond="CUSTODIA" class="cond-btn h-6 rounded border text-[10px] font-black">CUSTODIA</button>
-      </div>
-
-      <!-- Píldoras de parciales + Total -->
-      <div class="flex items-center justify-between gap-1.5 bg-white border border-green-700 rounded-lg px-2 py-1">
-        <div id="pinned-partials" class="flex-1 flex flex-wrap items-center gap-1 min-h-[22px] max-h-[52px] overflow-y-auto">
-          <span class="text-[10.5px] font-semibold text-slate-400">Dicta cantidad o toca 123...</span>
-        </div>
-        <div class="shrink-0 text-right pl-2 border-l border-slate-200">
-          <div class="text-[9px] font-extrabold uppercase text-slate-500">TOTAL</div>
-          <div id="pinned-total-display" class="text-base font-black text-green-800 leading-none tabular-nums">0</div>
-        </div>
-      </div>
-
-      <!-- Chips táctiles rápidos de ZONA encima del botón Guardar -->
-      <div class="flex items-center gap-1 no-select overflow-x-auto pb-0.5" id="pinned-zonas-bar">
-        <span class="text-[9.5px] font-extrabold uppercase text-slate-600 shrink-0">Zona:</span>
-        <div id="pinned-zonas-chips" class="flex items-center gap-1 flex-1 min-w-0 overflow-x-auto"></div>
-        <button
-          type="button"
-          id="btn-add-zona"
-          title="Editar / agregar zona"
-          class="shrink-0 h-6 px-1.5 rounded border border-slate-500 bg-white active:bg-slate-200 text-[10px] font-black text-slate-900"
-        >
-          +
-        </button>
-      </div>
-    </section>
-
-    <!-- 5. BARRA INFERIOR COMPACTA (BUSCADOR + VOZ HÍBRIDA / TECLADO 123) -->
-    <footer id="bottom-dock" class="shrink-0 bg-slate-100 border-t border-slate-300 px-2 py-1.5">
-
-      <!-- MODO NORMAL: Buscador texto en vivo + Voz Rápida (Web Speech) + IA (Gemini) + 123 -->
-      <div id="dock-normal" class="space-y-1.5">
-        <div class="flex items-center gap-1">
-          <div class="relative flex-1">
-            <input
-              id="search-input"
-              type="text"
-              placeholder="Buscar producto, medida (3/4, #16, 2x14) o código..."
-              autocomplete="off"
-              class="w-full h-9 pl-2.5 pr-7 bg-white text-slate-900 text-[12px] font-bold border border-slate-400 rounded-lg focus:border-slate-900 focus:outline-none"
-            >
-            <button
-              type="button"
-              id="btn-clear-search"
-              class="hidden absolute right-1 top-1/2 -translate-y-1/2 h-7 w-7 text-slate-500 font-black text-xs flex items-center justify-center"
-              aria-label="Limpiar búsqueda"
-            >
-              ✕
-            </button>
+        <div class="segmented-row no-select">
+          <div id="filter-chips-bar" class="segmented-control" role="tablist">
+            <button type="button" data-filter="todos" class="filter-chip is-active truncate">Todos (0)</button>
+            <button type="button" data-filter="pendientes" class="filter-chip truncate">Pendientes (0)</button>
+            <button type="button" data-filter="contados" class="filter-chip truncate">Ya contados (0)</button>
           </div>
           <button
             type="button"
-            id="btn-text-search"
-            class="shrink-0 h-9 px-2.5 rounded-lg bg-slate-900 active:bg-slate-700 text-white text-[11.5px] font-black"
+            id="btn-queue-pill"
+            title="Conteos guardados en cola local pendientes de confirmar"
+            class="queue-inline-badge tabular-nums hidden"
           >
-            Buscar
-          </button>
-        </div>
-
-        <div class="flex items-center gap-1 no-select">
-          <!-- Botón principal: Voz Rápida (<0.2s Web Speech API, o IA si Safari/iOS) -->
-          <button
-            type="button"
-            id="btn-voice-fast"
-            class="flex-1 h-10 px-2.5 rounded-lg bg-blue-700 active:bg-blue-800 text-white text-[12px] font-black tracking-wide flex items-center justify-center gap-1 shadow-sm"
-          >
-            <span id="voice-fast-icon" class="text-sm">🎤</span>
-            <span id="voice-fast-label">VOZ RÁPIDA</span>
-          </button>
-
-          <!-- Botón secundario compacto: IA (Audio 16kbps -> Gemini) -->
-          <button
-            type="button"
-            id="btn-voice-ia"
-            title="Respaldo IA Gemini para ruido fuerte o frases complejas"
-            class="shrink-0 h-10 px-2.5 rounded-lg bg-indigo-700 active:bg-indigo-800 text-white text-[11.5px] font-black flex items-center justify-center gap-1"
-          >
-            <span id="voice-ia-icon">✨</span>
-            <span id="voice-ia-label">IA</span>
-          </button>
-
-          <button
-            type="button"
-            id="btn-open-keypad"
-            class="hidden shrink-0 h-10 px-3 rounded-lg bg-slate-900 active:bg-slate-700 text-white text-xs font-black"
-          >
-            123
-          </button>
-
-          <button
-            type="button"
-            id="btn-quick-save"
-            class="hidden shrink-0 h-10 px-2.5 rounded-lg bg-green-700 active:bg-green-800 text-white text-[12px] font-black disabled:opacity-50"
-          >
-            ✓ Guardar
+            ⏳ 0 en cola
           </button>
         </div>
       </div>
+    </div>
 
-      <!-- MODO EXCLUSIVO 123: Oculta barra de texto y deja botón discreto 🎤 Voz -->
-      <div id="dock-keypad" class="hidden space-y-1 no-select">
-        <div class="flex items-center justify-between gap-1.5">
-          <button
-            type="button"
-            id="btn-back-to-voice"
-            class="h-7 px-2 rounded bg-white border border-slate-400 active:bg-slate-200 text-slate-900 text-[10.5px] font-black flex items-center gap-1"
-          >
-            🎤 Voz
-          </button>
-          <div class="flex-1 bg-white border border-slate-400 rounded px-2 py-0.5 flex items-center justify-between h-7">
-            <span class="text-[9.5px] font-extrabold uppercase text-slate-500">Borrador</span>
-            <span id="keypad-draft-display" class="text-sm font-black text-slate-900 tabular-nums">0</span>
+    <!-- FRANJA DE VOZ / CANTIDAD PRECARGADA EN BÚSQUEDA -->
+    <div id="live-voice-bar" class="live-voice-bar hidden">
+      <span id="live-voice-text" class="live-voice-text truncate"></span>
+      <button type="button" id="btn-clear-voice-bar" class="live-voice-close" aria-label="Cerrar aviso">✕</button>
+    </div>
+
+    <!-- BANNER TOAST CON DESHACER -->
+    <div id="toast-bar" class="toast-bar hidden">
+      <span id="toast-message" class="toast-message"></span>
+      <button type="button" id="btn-toast-undo" class="btn-undo hidden">Deshacer</button>
+    </div>
+
+    <!-- 3. ÁREA DE TRABAJO DIVIDIDA (PC: 60% CATÁLOGO / 40% PANEL | CELULAR: TABLA + BOTTOM SHEET) -->
+    <div id="workspace-split" class="workspace-split">
+
+      <!-- COLUMNA CATÁLOGO + BARRA DE BÚSQUEDA/VOZ -->
+      <main id="catalog-pane" class="catalog-pane">
+        <div id="view-conteo" class="catalog-scroll"></div>
+        <div id="view-reconteo" class="catalog-scroll hidden"></div>
+
+        <!-- BARRA DE BÚSQUEDA (ADMITE "15 fierro 1/2") + VOZ HÍBRIDA -->
+        <footer id="bottom-dock" class="search-dock">
+          <div class="search-dock-inner">
+            <div class="search-bar-row">
+              <div class="search-input-wrap">
+                <input
+                  id="search-input"
+                  type="text"
+                  placeholder="Buscar o '15 fierro 1/2', medida (3/4, #16) o código..."
+                  autocomplete="off"
+                  class="search-input"
+                >
+                <button
+                  type="button"
+                  id="btn-clear-search"
+                  class="search-clear-btn hidden"
+                  aria-label="Limpiar búsqueda"
+                >
+                  ✕
+                </button>
+              </div>
+              <button type="button" id="btn-text-search" class="btn-search-go">Buscar</button>
+            </div>
+
+            <div class="voice-bar-row no-select">
+              <button type="button" id="btn-voice-fast" class="btn-voice-main">
+                <span id="voice-fast-icon">🎤</span>
+                <span id="voice-fast-label">VOZ RÁPIDA</span>
+              </button>
+              <button
+                type="button"
+                id="btn-voice-ia"
+                title="Respaldo IA Gemini para ruido fuerte o frases complejas"
+                class="btn-voice-ia"
+              >
+                <span id="voice-ia-icon">✨</span>
+                <span id="voice-ia-label">IA</span>
+              </button>
+            </div>
           </div>
-          <button
-            type="button"
-            id="btn-keypad-clear"
-            class="h-7 px-2 rounded bg-slate-200 border border-slate-400 active:bg-slate-300 text-slate-900 text-[10.5px] font-black"
-          >
-            C
-          </button>
+        </footer>
+      </main>
+
+      <!-- BACKDROP MÓVIL PARA BOTTOM SHEET (< 900px) -->
+      <div id="sheet-backdrop" class="sheet-backdrop hidden"></div>
+
+      <!-- PANEL DE CAPTURA E HISTORIAL (PANEL DERECHO EN PC / BOTTOM SHEET EN CELULAR) -->
+      <aside id="pinned-panel" class="detail-panel hidden" aria-label="Captura de producto">
+        <div id="sheet-grabber" class="sheet-grabber-bar">
+          <span class="sheet-grabber-pill"></span>
         </div>
 
-        <div class="grid grid-cols-4 gap-1" id="numeric-keypad-grid">
-          <button type="button" data-num-key="7" class="h-10 rounded-lg bg-white border border-slate-400 active:bg-slate-200 text-base font-black text-slate-900">7</button>
-          <button type="button" data-num-key="8" class="h-10 rounded-lg bg-white border border-slate-400 active:bg-slate-200 text-base font-black text-slate-900">8</button>
-          <button type="button" data-num-key="9" class="h-10 rounded-lg bg-white border border-slate-400 active:bg-slate-200 text-base font-black text-slate-900">9</button>
-          <button type="button" data-num-key="BACK" class="h-10 rounded-lg bg-slate-200 border border-slate-400 active:bg-slate-300 text-base font-black text-slate-900">⌫</button>
+        <!-- Ficha compacta del producto -->
+        <div class="detail-header">
+          <div id="pinned-reconteo-bar" class="reconteo-inline-alert hidden">
+            <div style="min-width:0;">
+              <div style="font-size:10px;font-weight:800;text-transform:uppercase;">RECONTEO · RONDA 2</div>
+              <div id="pinned-reconteo-ubics" class="truncate" style="font-size:10.5px;font-weight:650;"></div>
+            </div>
+            <button type="button" id="btn-confirmar-cero" class="btn-confirm-zero">Confirmar 0</button>
+          </div>
 
-          <button type="button" data-num-key="4" class="h-10 rounded-lg bg-white border border-slate-400 active:bg-slate-200 text-base font-black text-slate-900">4</button>
-          <button type="button" data-num-key="5" class="h-10 rounded-lg bg-white border border-slate-400 active:bg-slate-200 text-base font-black text-slate-900">5</button>
-          <button type="button" data-num-key="6" class="h-10 rounded-lg bg-white border border-slate-400 active:bg-slate-200 text-base font-black text-slate-900">6</button>
-          <button type="button" data-num-key="ADD" class="h-10 rounded-lg bg-blue-700 active:bg-blue-800 text-white text-[10.5px] font-black leading-tight">+ Parcial</button>
+          <div class="detail-card-top">
+            <div class="detail-badges">
+              <span id="pinned-codigo" class="badge-code">000000</span>
+              <span id="pinned-unidad" class="badge-unit">UND</span>
+              <span id="pinned-dec-badge" class="badge-neutral">Enteros</span>
+              <span id="pinned-stock-badge" class="badge-neutral hidden">Sist: 0</span>
+              <span id="pinned-inactivo-badge" class="badge-inact hidden">INACT</span>
+            </div>
 
-          <button type="button" data-num-key="1" class="h-10 rounded-lg bg-white border border-slate-400 active:bg-slate-200 text-base font-black text-slate-900">1</button>
-          <button type="button" data-num-key="2" class="h-10 rounded-lg bg-white border border-slate-400 active:bg-slate-200 text-base font-black text-slate-900">2</button>
-          <button type="button" data-num-key="3" class="h-10 rounded-lg bg-white border border-slate-400 active:bg-slate-200 text-base font-black text-slate-900">3</button>
-          <button type="button" data-num-key="SUB" class="h-10 rounded-lg bg-amber-600 active:bg-amber-700 text-white text-[10.5px] font-black leading-tight">- Restar</button>
+            <div class="detail-top-actions">
+              <button type="button" id="btn-pinned-photo" class="icon-pill-btn" title="Foto del producto">📷 Foto</button>
+              <button type="button" id="btn-pinned-price" class="icon-pill-btn icon-pill-btn--price hidden" title="Sugerir precio (Supervisor)">S/</button>
+              <button type="button" id="btn-unpin" class="btn-close-panel" title="Cerrar panel (Esc)">×</button>
+            </div>
+          </div>
 
-          <button type="button" id="btn-keypad-dot" data-num-key="." class="h-10 rounded-lg bg-white border border-slate-400 active:bg-slate-200 text-base font-black text-slate-900 disabled:opacity-30 disabled:bg-slate-200">.</button>
-          <button type="button" data-num-key="0" class="h-10 rounded-lg bg-white border border-slate-400 active:bg-slate-200 text-base font-black text-slate-900">0</button>
-          <button type="button" id="btn-keypad-save" class="col-span-2 h-10 rounded-lg bg-green-700 active:bg-green-800 text-white text-[12.5px] font-black disabled:opacity-50">
-            ✓ Guardar 0
-          </button>
+          <p id="pinned-desc" class="detail-desc line-clamp-2"></p>
+          <p id="pinned-meta" class="detail-meta truncate"></p>
         </div>
-      </div>
-    </footer>
+
+        <!-- Cuerpo desplazable: Captura rápida + Teclado 123 opcional/móvil + Historial log_producto -->
+        <div id="pinned-scroll-body" class="detail-body">
+          <div class="capture-section">
+
+            <!-- Entrada de cantidad / expresión aritmética segura (25, 5*12+4, 10+8) -->
+            <div class="qty-entry-box">
+              <input
+                id="pinned-qty-input"
+                type="text"
+                inputmode="text"
+                autocomplete="off"
+                autocorrect="off"
+                spellcheck="false"
+                placeholder="Cantidad o cálculo (ej. 25, 5*12+4)"
+                class="qty-input"
+              >
+              <div class="qty-total-preview">
+                <div class="qty-total-label">TOTAL</div>
+                <div id="pinned-total-display" class="qty-total-value">0</div>
+              </div>
+            </div>
+
+            <div id="pinned-dec-warning" class="dec-warning-box hidden"></div>
+
+            <!-- Condición (chips tonales suaves) -->
+            <div class="chips-group-row no-select">
+              <span class="chips-label">Cond.</span>
+              <div id="pinned-condiciones" class="cond-chips-grid">
+                <button type="button" data-cond="BUENO" class="tonal-chip is-active-ok">BUENO</button>
+                <button type="button" data-cond="DAÑADO" class="tonal-chip">DAÑADO</button>
+                <button type="button" data-cond="RETAZO" class="tonal-chip">RETAZO</button>
+                <button type="button" data-cond="CUSTODIA" class="tonal-chip">CUSTODIA</button>
+              </div>
+            </div>
+
+            <!-- Zona (chips tonales suaves) -->
+            <div id="pinned-zonas-bar" class="chips-group-row no-select">
+              <span class="chips-label">Zona</span>
+              <div id="pinned-zonas-chips" class="zonas-scroll-strip"></div>
+              <button type="button" id="btn-add-zona" class="btn-add-chip" title="Agregar zona">+</button>
+            </div>
+
+            <!-- Acciones de captura: Guardar, Voz, IA y Toggle Teclado 123 / ⌨ -->
+            <div class="capture-actions-row no-select">
+              <button type="button" id="btn-panel-save" class="btn-capture-save">✓ Guardar</button>
+              <button type="button" id="btn-panel-voice" class="btn-capture-tool" title="Dictar cantidad por voz">
+                <span id="panel-voice-icon">🎤</span>
+                <span id="panel-voice-label">Voz</span>
+              </button>
+              <button type="button" id="btn-panel-ia" class="btn-capture-tool" title="Dictar cantidad con IA Gemini">✨ IA</button>
+              <button type="button" id="btn-toggle-keypad" class="btn-capture-tool" title="Mostrar u ocultar teclado numérico 123">123</button>
+            </div>
+
+            <!-- Teclado numérico propio en pantalla (cerrado en PC por defecto, abierto en celular por defecto) -->
+            <div id="keypad-box" class="keypad-box no-select hidden">
+              <div id="numeric-keypad-grid" class="keypad-grid">
+                <button type="button" data-num-key="7" class="num-key">7</button>
+                <button type="button" data-num-key="8" class="num-key">8</button>
+                <button type="button" data-num-key="9" class="num-key">9</button>
+                <button type="button" data-num-key="BACK" class="num-key num-key--util" title="Borrar último carácter">⌫</button>
+
+                <button type="button" data-num-key="4" class="num-key">4</button>
+                <button type="button" data-num-key="5" class="num-key">5</button>
+                <button type="button" data-num-key="6" class="num-key">6</button>
+                <button type="button" data-num-key="+" class="num-key num-key--op" title="Sumar">+</button>
+
+                <button type="button" data-num-key="1" class="num-key">1</button>
+                <button type="button" data-num-key="2" class="num-key">2</button>
+                <button type="button" data-num-key="3" class="num-key">3</button>
+                <button type="button" data-num-key="-" class="num-key num-key--op" title="Restar">−</button>
+
+                <button type="button" id="btn-keypad-clear" data-num-key="CLEAR" class="num-key num-key--util" title="Limpiar cantidad">C</button>
+                <button type="button" data-num-key="0" class="num-key">0</button>
+                <button type="button" id="btn-keypad-dot" data-num-key="." class="num-key" title="Punto decimal">.</button>
+                <button type="button" data-num-key="*" class="num-key num-key--op" title="Multiplicar">×</button>
+              </div>
+              <button type="button" id="btn-keypad-save" class="btn-keypad-save">✓ Guardar 0</button>
+            </div>
+          </div>
+
+          <!-- Sección siempre visible: Historial de tomas (log_producto) -->
+          <section id="pinned-history-section" class="history-section">
+            <div class="history-header">
+              <span class="history-title">Historial de tomas</span>
+              <span id="pinned-log-summary" class="history-summary">Sin tomas</span>
+            </div>
+            <div id="pinned-log-list" class="history-list">
+              <div class="history-empty">Consultando historial...</div>
+            </div>
+          </section>
+        </div>
+      </aside>
+    </div>
   </div>
 
   <!-- ===================================================================== -->
   <!-- MODAL 1: AGREGAR / EDITAR ZONA PERSONALIZADA                          -->
   <!-- ===================================================================== -->
-  <div id="modal-zona" class="hidden fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-3">
-    <div class="w-full max-w-xs bg-white rounded-xl border-2 border-slate-900 p-3 space-y-2.5">
-      <div class="flex items-center justify-between">
-        <h2 class="text-sm font-black text-slate-900">Nueva Zona</h2>
-        <button type="button" data-close-modal="modal-zona" class="h-7 w-7 text-base font-black text-slate-700">✕</button>
+  <div id="modal-zona" class="modal-overlay hidden">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 class="modal-title">Nueva Zona</h2>
+        <button type="button" data-close-modal="modal-zona" class="btn-close-panel">×</button>
       </div>
       <input
         id="input-nueva-zona"
         type="text"
         maxlength="24"
         placeholder="Ej. Almacén, Rack B-02, Fondo"
-        class="w-full h-9 px-2.5 border border-slate-400 rounded-lg text-xs font-bold text-slate-900 focus:border-slate-900 focus:outline-none"
+        class="input-control"
       >
-      <div class="flex gap-1.5">
-        <button type="button" data-close-modal="modal-zona" class="flex-1 h-9 rounded-lg border border-slate-400 bg-slate-100 text-xs font-black text-slate-900">Cancelar</button>
-        <button type="button" id="btn-save-zona" class="flex-1 h-9 rounded-lg bg-slate-900 text-white text-xs font-black">Usar zona</button>
+      <div class="modal-actions">
+        <button type="button" data-close-modal="modal-zona" class="btn-modal-secondary">Cancelar</button>
+        <button type="button" id="btn-save-zona" class="btn-modal-primary">Usar zona</button>
       </div>
     </div>
   </div>
 
   <!-- ===================================================================== -->
-  <!-- MODAL 2: LOG DE TOMAS POR PRODUCTO (COLABORACIÓN EN VIVO)             -->
+  <!-- MODAL 2: LOG DE TOMAS POR PRODUCTO (RESPALDO / CONSULTA DIRECTA)      -->
   <!-- ===================================================================== -->
-  <div id="modal-log-producto" class="hidden fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-3">
-    <div class="w-full max-w-sm bg-white rounded-xl border-2 border-slate-900 p-3 space-y-2 max-h-[85dvh] flex flex-col">
-      <div class="flex items-start justify-between gap-2 shrink-0">
-        <div class="min-w-0">
-          <h2 id="modal-log-title" class="text-xs font-black text-slate-900 truncate">Tomas del producto</h2>
-          <p id="modal-log-subtitle" class="text-[11px] font-extrabold text-green-800"></p>
+  <div id="modal-log-producto" class="modal-overlay hidden">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div style="min-width:0;">
+          <h2 id="modal-log-title" class="modal-title truncate">Tomas del producto</h2>
+          <p id="modal-log-subtitle" class="modal-subtitle"></p>
         </div>
-        <button type="button" data-close-modal="modal-log-producto" class="h-7 w-7 text-base font-black text-slate-700 shrink-0">✕</button>
+        <button type="button" data-close-modal="modal-log-producto" class="btn-close-panel">×</button>
       </div>
-      <div id="modal-log-body" class="flex-1 overflow-y-auto divide-y divide-slate-200 border border-slate-200 rounded-lg bg-slate-50 text-[11px]"></div>
-      <div class="flex gap-1.5 shrink-0 pt-1">
-        <button type="button" data-close-modal="modal-log-producto" class="flex-1 h-9 rounded-lg border border-slate-400 bg-slate-100 text-xs font-black text-slate-900">Cerrar</button>
-        <button type="button" id="btn-modal-log-contar" class="flex-1 h-9 rounded-lg bg-green-700 active:bg-green-800 text-white text-xs font-black">+ Agregar toma</button>
+      <div id="modal-log-body" class="history-list"></div>
+      <div class="modal-actions">
+        <button type="button" data-close-modal="modal-log-producto" class="btn-modal-secondary">Cerrar</button>
+        <button type="button" id="btn-modal-log-contar" class="btn-modal-primary btn-modal-ok">+ Agregar toma</button>
       </div>
     </div>
   </div>
@@ -553,94 +431,82 @@
   <!-- ===================================================================== -->
   <!-- MODAL 3: PERFIL Y EQUIPO (EDITAR ALIAS + RECARGAR CATÁLOGO)           -->
   <!-- ===================================================================== -->
-  <div id="modal-perfil" class="hidden fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-3">
-    <div class="w-full max-w-xs bg-white rounded-xl border-2 border-slate-900 p-3 space-y-2.5">
-      <div class="flex items-center justify-between">
-        <h2 class="text-sm font-black text-slate-900">Equipo y Sesión</h2>
-        <button type="button" data-close-modal="modal-perfil" class="h-7 w-7 text-base font-black text-slate-700">✕</button>
+  <div id="modal-perfil" class="modal-overlay hidden">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 class="modal-title">Equipo y Sesión</h2>
+        <button type="button" data-close-modal="modal-perfil" class="btn-close-panel">×</button>
       </div>
-      <div class="space-y-2">
-        <div class="text-[10.5px] font-semibold text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-2 space-y-0.5">
-          <div><span class="font-extrabold text-slate-800">ID Equipo:</span> <span id="perfil-device-id"></span></div>
-          <div class="truncate"><span class="font-extrabold text-slate-800">Dispositivo:</span> <span id="perfil-device-info"></span></div>
-        </div>
-        <div>
-          <label for="input-perfil-alias" class="block text-[10px] font-extrabold uppercase text-slate-700 mb-0.5">Nombre / Alias de equipo</label>
-          <input
-            id="input-perfil-alias"
-            type="text"
-            maxlength="24"
-            placeholder="Ej. CEL-T2-01"
-            class="w-full h-9 px-2.5 border border-slate-400 rounded-lg text-xs font-bold text-slate-900"
-          >
-        </div>
-        <button type="button" id="btn-save-perfil-alias" class="w-full h-9 rounded-lg bg-slate-900 text-white text-xs font-black">
-          Guardar alias
-        </button>
-        <button type="button" id="btn-reload-full-catalog" class="w-full h-9 rounded-lg border border-blue-700 bg-blue-50 active:bg-blue-100 text-blue-900 text-xs font-black">
-          ↻ Recargar catálogo completo
-        </button>
+      <div class="info-card-subtle">
+        <div><strong>ID Equipo:</strong> <span id="perfil-device-id" class="tabular-nums"></span></div>
+        <div class="truncate"><strong>Dispositivo:</strong> <span id="perfil-device-info"></span></div>
       </div>
+      <div>
+        <label for="input-perfil-alias" class="field-label" style="display:block;margin-bottom:4px;">Nombre / Alias de equipo</label>
+        <input
+          id="input-perfil-alias"
+          type="text"
+          maxlength="24"
+          placeholder="Ej. CEL-T2-01"
+          class="input-control"
+        >
+      </div>
+      <button type="button" id="btn-save-perfil-alias" class="btn-modal-primary" style="flex:none;width:100%;">
+        Guardar alias
+      </button>
+      <button type="button" id="btn-reload-full-catalog" class="tonal-action-btn tonal-action-btn--accent" style="width:100%;height:36px;">
+        ↻ Recargar catálogo completo
+      </button>
     </div>
   </div>
 
   <!-- ===================================================================== -->
   <!-- MODAL 4: ARTÍCULO NO ESTÁ EN CATÁLOGO (registrar_sin_codigo)          -->
   <!-- ===================================================================== -->
-  <div id="modal-sin-codigo" class="hidden fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-3">
-    <div class="w-full max-w-sm bg-white rounded-xl border-2 border-slate-900 p-3 space-y-2 max-h-[90dvh] overflow-y-auto">
-      <div class="flex items-center justify-between">
-        <h2 class="text-sm font-black text-slate-900">+ Artículo Sin Código</h2>
-        <button type="button" data-close-modal="modal-sin-codigo" class="h-7 w-7 text-base font-black text-slate-700">✕</button>
+  <div id="modal-sin-codigo" class="modal-overlay hidden">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 class="modal-title">+ Artículo Sin Código</h2>
+        <button type="button" data-close-modal="modal-sin-codigo" class="btn-close-panel">×</button>
       </div>
-      <div class="space-y-2">
+      <div>
+        <label for="sincod-desc" class="field-label" style="display:block;margin-bottom:4px;">Descripción detallada *</label>
+        <textarea
+          id="sincod-desc"
+          rows="2"
+          placeholder="Ej. Llave francesa 12 pulgadas marca Stanley sin etiqueta"
+          class="textarea-control"
+        ></textarea>
+      </div>
+      <div class="modal-grid-2">
         <div>
-          <label for="sincod-desc" class="block text-[10px] font-extrabold uppercase text-slate-700 mb-0.5">Descripción detallada *</label>
-          <textarea
-            id="sincod-desc"
-            rows="2"
-            placeholder="Ej. Llave francesa 12 pulgadas marca Stanley sin etiqueta"
-            class="w-full p-2 border border-slate-400 rounded-lg text-xs font-bold text-slate-900 focus:border-slate-900 focus:outline-none"
-          ></textarea>
-        </div>
-        <div class="grid grid-cols-2 gap-1.5">
-          <div>
-            <label for="sincod-cant" class="block text-[10px] font-extrabold uppercase text-slate-700 mb-0.5">Cantidad *</label>
-            <input
-              id="sincod-cant"
-              type="number"
-              step="any"
-              inputmode="decimal"
-              placeholder="0"
-              class="w-full h-9 px-2.5 border border-slate-400 rounded-lg text-sm font-black text-slate-900"
-            >
-          </div>
-          <div>
-            <label for="sincod-cond" class="block text-[10px] font-extrabold uppercase text-slate-700 mb-0.5">Condición</label>
-            <select id="sincod-cond" class="w-full h-9 px-2 border border-slate-400 rounded-lg text-xs font-black text-slate-900 bg-white">
-              <option value="BUENO">BUENO</option>
-              <option value="DAÑADO">DAÑADO</option>
-              <option value="RETAZO">RETAZO</option>
-              <option value="CUSTODIA">CUSTODIA</option>
-            </select>
-          </div>
-        </div>
-        <div class="space-y-1">
-          <button
-            type="button"
-            id="btn-sincod-photo"
-            class="w-full h-9 rounded-lg border border-slate-900 bg-slate-100 active:bg-slate-200 text-xs font-black text-slate-900"
+          <label for="sincod-cant" class="field-label" style="display:block;margin-bottom:4px;">Cantidad *</label>
+          <input
+            id="sincod-cant"
+            type="number"
+            step="any"
+            inputmode="decimal"
+            placeholder="0"
+            class="input-control tabular-nums"
           >
-            📷 Tomar foto rápida (opcional)
-          </button>
-          <img id="sincod-photo-preview" alt="Vista previa" class="hidden w-full max-h-36 object-contain rounded-lg border border-slate-300 bg-slate-50">
+        </div>
+        <div>
+          <label for="sincod-cond" class="field-label" style="display:block;margin-bottom:4px;">Condición</label>
+          <select id="sincod-cond" class="input-control">
+            <option value="BUENO">BUENO</option>
+            <option value="DAÑADO">DAÑADO</option>
+            <option value="RETAZO">RETAZO</option>
+            <option value="CUSTODIA">CUSTODIA</option>
+          </select>
         </div>
       </div>
-      <div class="flex gap-1.5 pt-1">
-        <button type="button" data-close-modal="modal-sin-codigo" class="flex-1 h-9 rounded-lg border border-slate-400 bg-slate-100 text-xs font-black text-slate-900">Cancelar</button>
-        <button type="button" id="btn-sincod-submit" class="flex-1 h-9 rounded-lg bg-green-700 active:bg-green-800 text-white text-xs font-black disabled:opacity-50">
-          ✓ Registrar
-        </button>
+      <button type="button" id="btn-sincod-photo" class="btn-modal-secondary" style="flex:none;width:100%;">
+        📷 Tomar foto rápida (opcional)
+      </button>
+      <img id="sincod-photo-preview" alt="Vista previa" class="photo-preview-sm hidden">
+      <div class="modal-actions">
+        <button type="button" data-close-modal="modal-sin-codigo" class="btn-modal-secondary">Cancelar</button>
+        <button type="button" id="btn-sincod-submit" class="btn-modal-primary btn-modal-ok">✓ Registrar</button>
       </div>
     </div>
   </div>
@@ -648,18 +514,18 @@
   <!-- ===================================================================== -->
   <!-- MODAL 5: VER / REEMPLAZAR FOTO DE CATÁLOGO                            -->
   <!-- ===================================================================== -->
-  <div id="modal-foto" class="hidden fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-3">
-    <div class="w-full max-w-sm bg-white rounded-xl border-2 border-slate-900 p-3 space-y-2">
-      <div class="flex items-center justify-between gap-2">
-        <h2 id="modal-foto-title" class="text-xs font-black text-slate-900 truncate">Foto del producto</h2>
-        <button type="button" data-close-modal="modal-foto" class="h-7 w-7 text-base font-black text-slate-700">✕</button>
+  <div id="modal-foto" class="modal-overlay hidden">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="modal-foto-title" class="modal-title truncate">Foto del producto</h2>
+        <button type="button" data-close-modal="modal-foto" class="btn-close-panel">×</button>
       </div>
-      <div class="w-full h-56 bg-slate-100 border border-slate-300 rounded-lg flex items-center justify-center overflow-hidden">
-        <img id="modal-foto-img" alt="Foto catálogo" class="max-h-full max-w-full object-contain">
+      <div class="photo-frame">
+        <img id="modal-foto-img" alt="Foto catálogo">
       </div>
-      <div class="flex gap-1.5">
-        <button type="button" data-close-modal="modal-foto" class="flex-1 h-9 rounded-lg border border-slate-400 bg-slate-100 text-xs font-black text-slate-900">Cerrar</button>
-        <button type="button" id="btn-modal-foto-replace" class="flex-1 h-9 rounded-lg bg-blue-700 active:bg-blue-800 text-white text-xs font-black">📷 Reemplazar</button>
+      <div class="modal-actions">
+        <button type="button" data-close-modal="modal-foto" class="btn-modal-secondary">Cerrar</button>
+        <button type="button" id="btn-modal-foto-replace" class="btn-modal-primary btn-modal-accent">📷 Reemplazar</button>
       </div>
     </div>
   </div>
@@ -667,16 +533,16 @@
   <!-- ===================================================================== -->
   <!-- MODAL 6: SUGERIR PRECIO (EXCLUSIVO SUPERVISOR)                        -->
   <!-- ===================================================================== -->
-  <div id="modal-precio" class="hidden fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-3">
-    <div class="w-full max-w-xs bg-white rounded-xl border-2 border-slate-900 p-3 space-y-2">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="text-sm font-black text-slate-900">S/ Sugerir Precio</h2>
-        <button type="button" data-close-modal="modal-precio" class="h-7 w-7 text-base font-black text-slate-700">✕</button>
+  <div id="modal-precio" class="modal-overlay hidden">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 class="modal-title">S/ Sugerir Precio</h2>
+        <button type="button" data-close-modal="modal-precio" class="btn-close-panel">×</button>
       </div>
-      <p id="modal-precio-item" class="text-[11px] font-bold text-slate-700 bg-slate-100 p-2 rounded border border-slate-300"></p>
-      <p id="modal-precio-actual" class="text-xs font-black text-slate-900"></p>
+      <div id="modal-precio-item" class="info-card-subtle"></div>
+      <div id="modal-precio-actual" style="font-size:12px;font-weight:750;"></div>
       <div>
-        <label for="input-precio-sugerido" class="block text-[10px] font-extrabold uppercase text-slate-700 mb-0.5">Nuevo precio sugerido (S/)</label>
+        <label for="input-precio-sugerido" class="field-label" style="display:block;margin-bottom:4px;">Nuevo precio sugerido (S/)</label>
         <input
           id="input-precio-sugerido"
           type="number"
@@ -684,12 +550,12 @@
           min="0.01"
           inputmode="decimal"
           placeholder="0.00"
-          class="w-full h-10 px-2.5 border-2 border-slate-900 rounded-lg text-base font-black text-slate-900"
+          class="input-control tabular-nums"
         >
       </div>
-      <div class="flex gap-1.5">
-        <button type="button" data-close-modal="modal-precio" class="flex-1 h-9 rounded-lg border border-slate-400 bg-slate-100 text-xs font-black text-slate-900">Cancelar</button>
-        <button type="button" id="btn-save-precio" class="flex-1 h-9 rounded-lg bg-slate-900 active:bg-slate-700 text-amber-300 text-xs font-black disabled:opacity-50">Guardar S/</button>
+      <div class="modal-actions">
+        <button type="button" data-close-modal="modal-precio" class="btn-modal-secondary">Cancelar</button>
+        <button type="button" id="btn-save-precio" class="btn-modal-primary">Guardar S/</button>
       </div>
     </div>
   </div>

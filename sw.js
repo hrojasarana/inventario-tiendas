@@ -1,13 +1,14 @@
 /* ============================================================================
- * SERVICE WORKER — INVENTARIO IA PWA
- * Cachea el shell de la app para operación offline en patio/almacén.
- * Las llamadas POST a Google Apps Script siempre van directo a red.
+ * SERVICE WORKER — INVENTARIO IA PWA (v5)
+ * Cachea el shell offline-safe (HTML + CSS puro + JS + Manifest) para operación
+ * sin conexión en patio/almacén. Las llamadas POST a Apps Script van a red.
  * ============================================================================ */
 
-const CACHE_NAME = 'inv-tiendas-v4';
+const CACHE_NAME = 'inv-tiendas-v5';
 const APP_SHELL = [
   './',
   './index.html',
+  './styles.css',
   './app.js',
   './manifest.json'
 ];
@@ -47,7 +48,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Estrategia network-first con fallback a caché para archivos del shell y CDN Tailwind
+  // Estrategia network-first con fallback a caché para archivos del shell
   event.respondWith(
     fetch(req)
       .then((networkResp) => {
