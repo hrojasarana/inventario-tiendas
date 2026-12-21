@@ -1,12 +1,12 @@
 /* ============================================================================
- * INVENTARIO IA — PWA RESPONSIVE DE ALTA DENSIDAD (v5)
+ * INVENTARIO IA — PWA RESPONSIVE DE ALTA DENSIDAD (v7)
  * Conectada a backend/Code.gs (Google Apps Script Web App)
  *
  * - POST con Content-Type: text/plain;charset=utf-8 y JSON.stringify(...)
  * - Offline-safe con styles.css puro (sin CDN externos)
  * - Responsive: Split-Screen 60/40 en PC (>= 900px) y Bottom Sheet en móvil (< 900px)
- * - Teclado diferenciado: físico auto-enfocado en PC / keypad 123 con inputmode="none" en móvil
- * - Voz híbrida: Web Speech API local (<0.2s) + respaldo IA Gemini (16kbps mono)
+ * - Teclado diferenciado: físico auto-enfocado + flechas globales tipo Excel en PC / keypad 123 en móvil
+ * - Voz IA unificada: grabación mono 16 kbps (MediaRecorder) -> interpretar_audio (Gemini)
  * - Buscador ferretero estricto (AND -> N-1) + entrada "cantidad + producto" + debounce 90ms
  * - IndexedDB separado: catalogo_cache vs acumulado_cache (cero reescrituras de ~1,700 ítems)
  * - Idempotencia estricta por client_tx_id en inv_ia_tx_queue
@@ -23,6 +23,10 @@ const CONFIG = {
   TOAST_MS: 4000,
   RESUMEN_INTERVAL_MS: 60000,
   SEARCH_DEBOUNCE_MS: 90,
+  KB_LOG_DEBOUNCE_MS: 180,
+  SEARCH_BATCH_SIZE: 150,
+  PENDIENTES_BATCH_SIZE: 90,
+  CONTADOS_BATCH_SIZE: 150,
   DESKTOP_QUERY: '(min-width: 900px)'
 };
 
@@ -78,8 +82,9 @@ const state = {
   searchExactCode: null,
   ignoreTypedQtyPrefix: false,
   includeAllMaestro: false,
-  resultLimit: 10,
+  resultLimit: CONFIG.SEARCH_BATCH_SIZE,
   searchDebounceTimer: null,
+  kbLogDebounceTimer: null,
   lastSearchInputAt: 0,
   lastFilterCounts: { todos: 0, contados: 0, pendientes: 0 },
   activeSearchIndex: -1,
@@ -104,10 +109,7 @@ const state = {
   keypadUserToggled: false,
   pinned: null, // { item, ronda, ubicacionesRonda1, condicion, expr: '', decWarning: '', audioTexto: '', logData: null, logLoading: false }
 
-  // Motor de voz híbrido
-  speechSupported: Boolean(window.SpeechRecognition || window.webkitSpeechRecognition),
-  speechRec: null,
-  isListeningFast: false,
+  // Motor de Voz IA (MediaRecorder mono 16 kbps -> interpretar_audio)
   mediaRecorder: null,
   mediaStream: null,
   audioChunks: [],
@@ -121,6 +123,7 @@ const state = {
   modalFotoCodigo: null,
   modalPrecioCodigo: null,
   modalLogCodigo: null,
+  modalLogData: null,
   modalCorregirEntry: null,
   toastTimer: null,
   lastSavedForUndo: null,
@@ -301,6 +304,83 @@ function nowPeruString() {
 function formatHoraCorta(fechaHoraStr) {
   const m = String(fechaHoraStr || '').match(/(\d{2}:\d{2})/);
   return m ? m[1] : String(fechaHoraStr || '').slice(0, 16);
+}
+
+function getPeruTodayAndYesterdayYmd() {
+  const d = new Date();
+  const utcMs = d.getTime() + d.getTimezoneOffset() * 60000;
+  const peruNow = new Date(utcMs - 5 * 3600000);
+  const peruYesterday = new Date(peruNow.getTime() - 86400000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const toYmd = (dt) => dt.getFullYear() + '-' + pad(dt.getMonth() + 1) + '-' + pad(dt.getDate());
+  return { hoyYmd: toYmd(peruNow), ayerYmd: toYmd(peruYesterday) };
+}
+
+/**
+ * Formatea fecha_hora completa ("yyyy-MM-dd HH:mm:ss", "dd/MM/yyyy HH:mm:ss" o ISO)
+ * mostrando día/fecha y hora: "Hoy HH:MM", "Ayer HH:MM" o "DD/MM/YYYY HH:MM".
+ */
+function formatFechaHoraHistorial(fechaHoraStr, includeFullDateAlways = false) {
+  const s = String(fechaHoraStr || '').trim();
+  if (!s) return '--:--';
+  const pad = (n) => String(n).padStart(2, '0');
+
+  let yyyy = '';
+  let mm = '';
+  let dd = '';
+  let hh = '';
+  let min = '';
+
+  const mIso = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})(?::\d{2})?/);
+  if (mIso) {
+    yyyy = mIso[1];
+    mm = mIso[2];
+    dd = mIso[3];
+    hh = pad(mIso[4]);
+    min = mIso[5];
+  } else {
+    const mLat = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::\d{2})?)?/);
+    if (mLat) {
+      dd = pad(mLat[1]);
+      mm = pad(mLat[2]);
+      yyyy = mLat[3];
+      hh = pad(mLat[4] || 0);
+      min = pad(mLat[5] || 0);
+    } else {
+      const parsedMs = Date.parse(s);
+      if (!isNaN(parsedMs)) {
+        const dt = new Date(parsedMs);
+        const utcMs = dt.getTime() + dt.getTimezoneOffset() * 60000;
+        const peru = new Date(utcMs - 5 * 3600000);
+        yyyy = String(peru.getFullYear());
+        mm = pad(peru.getMonth() + 1);
+        dd = pad(peru.getDate());
+        hh = pad(peru.getHours());
+        min = pad(peru.getMinutes());
+      }
+    }
+  }
+
+  if (!yyyy) {
+    return formatHoraCorta(s);
+  }
+
+  const fullDateLabel = `${dd}/${mm}/${yyyy} ${hh}:${min}`;
+  if (includeFullDateAlways) return fullDateLabel;
+
+  const { hoyYmd, ayerYmd } = getPeruTodayAndYesterdayYmd();
+  const ymd = `${yyyy}-${mm}-${dd}`;
+  if (ymd === hoyYmd) return `Hoy ${hh}:${min}`;
+  if (ymd === ayerYmd) return `Ayer ${hh}:${min}`;
+  return fullDateLabel;
+}
+
+function getBatchStepForCurrentView() {
+  const hasSearch = Boolean(state.searchRaw.trim() || state.searchQuery.trim() || state.searchExactCode);
+  if (hasSearch) return CONFIG.SEARCH_BATCH_SIZE;
+  if (state.activeFilter === 'pendientes') return CONFIG.PENDIENTES_BATCH_SIZE;
+  if (state.activeFilter === 'contados') return CONFIG.CONTADOS_BATCH_SIZE;
+  return CONFIG.SEARCH_BATCH_SIZE;
 }
 
 function roundNum(num, dec = 4) {
@@ -528,244 +608,6 @@ function parseTypedSearchWithQty(rawText) {
 
   const formula = /[+\-*]/.test(exprRaw) ? exprRaw : '';
   return { query: rest, qty: val, formula };
-}
-
-const NUM_PALABRAS = {
-  cero: 0, uno: 1, una: 1, un: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5,
-  seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10, once: 11, doce: 12,
-  trece: 13, catorce: 14, quince: 15, dieciseis: 16, diecisiete: 17,
-  dieciocho: 18, diecinueve: 19, veinte: 20, veintiuno: 21, veintiun: 21,
-  veintidos: 22, veintitres: 23, veinticuatro: 24, veinticinco: 25,
-  veintiseis: 26, veintisiete: 27, veintiocho: 28, veintinueve: 29,
-  treinta: 30, cuarenta: 40, cincuenta: 50, sesenta: 60, setenta: 70,
-  ochenta: 80, noventa: 90, cien: 100, ciento: 100, doscientos: 200,
-  trescientos: 300, cuatrocientos: 400, quinientos: 500, seiscientos: 600,
-  setecientos: 700, ochocientos: 800, novecientos: 900, mil: 1000
-};
-
-function reemplazarNumerosHablados(textoSinTildes) {
-  const protectedMap = [];
-  let s = textoSinTildes.replace(
-    /\b(?:uno\s+y\s+medi[ao]|dos\s+y\s+medi[ao]|tres\s+cuartos?|un\s+cuarto|un\s+octavo|tres\s+octavos?|cinco\s+octavos?|siete\s+octavos?|medi[ao]\s+pulgada)\b/g,
-    (m) => {
-      const key = `__MED${protectedMap.length}__`;
-      protectedMap.push(m);
-      return key;
-    }
-  );
-
-  const words = s.split(/\s+/).filter(Boolean);
-  const out = [];
-  let i = 0;
-
-  while (i < words.length) {
-    const w = words[i];
-    if (NUM_PALABRAS[w] !== undefined) {
-      if ((w === 'un' || w === 'una') && i > 0 && !['mas', 'menos', 'por', 'hay', 'son', 'tengo', 'quedan'].includes(words[i - 1])) {
-        out.push(w);
-        i++;
-        continue;
-      }
-      let total = 0;
-      let current = 0;
-      let consumed = 0;
-      while (i < words.length) {
-        const cw = words[i];
-        if (cw === 'y' && i + 1 < words.length && NUM_PALABRAS[words[i + 1]] !== undefined && NUM_PALABRAS[words[i + 1]] < 10) {
-          i++;
-          continue;
-        }
-        if (NUM_PALABRAS[cw] === undefined) break;
-        const val = NUM_PALABRAS[cw];
-        if (val === 1000) {
-          total += (current || 1) * 1000;
-          current = 0;
-        } else {
-          current += val;
-        }
-        consumed++;
-        i++;
-      }
-      if (consumed > 0) {
-        out.push(String(total + current));
-        continue;
-      }
-    }
-    out.push(w);
-    i++;
-  }
-
-  let res = out.join(' ');
-  protectedMap.forEach((orig, idx) => {
-    res = res.replace(`__MED${idx}__`, orig);
-  });
-  return res;
-}
-
-/**
- * Parser local ultrarrápido (<0.2s) para Web Speech API.
- * REGLA CRÍTICA: Jamás toma fracciones o medidas (1/2, 3/4, 2x4, #16, 42.5kg) como cantidad.
- */
-function parsearVozLocal(textoRaw, hayProductoFijado = false) {
-  const original = String(textoRaw || '').trim();
-  let s = original
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  if (!s) {
-    return { intencion: 'CONTAR_PRODUCTO', codigo_explicitado: null, cantidad: null, calculo: '', condicion: 'BUENO', zona: null, busqueda: '' };
-  }
-
-  if (/^(confirmar|guardar|listo|conforme|ok|grabar)$/.test(s)) {
-    return { intencion: 'CONFIRMAR', codigo_explicitado: null, cantidad: null, calculo: '', condicion: 'BUENO', zona: null, busqueda: '' };
-  }
-  if (/^(borra|borrar|elimina|eliminar|anula|anular)\s+(el\s+)?(ultimo|anterior)$/.test(s)) {
-    return { intencion: 'BORRAR_ULTIMO', codigo_explicitado: null, cantidad: null, calculo: '', condicion: 'BUENO', zona: null, busqueda: '' };
-  }
-
-  let zonaDetectada = null;
-  const zMatch = s.match(/\b(?:en\s+(?:el\s+|la\s+)?|zona\s+)(patio|mostrador|altillo|exhibicion|almacen|fondo|mezanine)\b/);
-  if (zMatch) {
-    const zMap = {
-      patio: 'Patio',
-      mostrador: 'Mostrador',
-      altillo: 'Altillo',
-      exhibicion: 'Exhibición',
-      almacen: 'Almacén',
-      fondo: 'Fondo',
-      mezanine: 'Mezanine'
-    };
-    zonaDetectada = zMap[zMatch[1]] || zMatch[1];
-    s = s.replace(zMatch[0], ' ').replace(/\s+/g, ' ').trim();
-  }
-
-  let condicion = 'BUENO';
-  if (/\b(danado|fraguado|roto|malogrado|oxidado|abollado|quebrado)\b/.test(s)) {
-    condicion = 'DAÑADO';
-    s = s.replace(/\b(danado|fraguado|roto|malogrado|oxidado|abollado|quebrado)s?\b/g, ' ');
-  } else if (/\b(retazo|corte|pedazo|sobrante)\b/.test(s)) {
-    condicion = 'RETAZO';
-    s = s.replace(/\b(retazo|corte|pedazo|sobrante)s?\b/g, ' ');
-  } else if (/\b(custodia|vendido|separado|apartado)\b/.test(s)) {
-    condicion = 'CUSTODIA';
-    s = s.replace(/\b(custodia|vendido|separado|apartado)s?\b/g, ' ');
-  }
-
-  let codigoExp = null;
-  const codMatch = s.match(/\bcodigo\s+([a-z0-9\-]+)\b/);
-  if (codMatch) {
-    codigoExp = codMatch[1].toUpperCase();
-    s = s.replace(codMatch[0], ' ').replace(/\s+/g, ' ').trim();
-  }
-
-  s = reemplazarNumerosHablados(s);
-
-  const medidasProtegidas = [];
-  const protect = (m) => {
-    const key = `__M${medidasProtegidas.length}__`;
-    medidasProtegidas.push(m);
-    return key;
-  };
-
-  s = s
-    .replace(/\b(?:uno\s+y\s+medi[ao]|dos\s+y\s+medi[ao]|tres\s+cuartos?|un\s+cuarto|un\s+octavo|tres\s+octavos?|cinco\s+octavos?|siete\s+octavos?|medi[ao])\b/g, protect)
-    .replace(/\b\d+\s+\d+\/\d+(?:\s*(?:"|pulgadas?|pulg))?/g, protect)
-    .replace(/\b\d+\/\d+(?:\s*(?:"|pulgadas?|pulg))?/g, protect)
-    .replace(/\b\d+(?:\.\d+)?\s*(?:"|pulgadas?|pulg|mm|cm|kg|kilos?|mts?|metros?|w|watts?|v|voltios?|awg|litros?|gl|galones?)\b/g, protect)
-    .replace(/(?:#|numero\s+|nro\.?\s+|num\.?\s+)\s*\d+\b/g, protect)
-    .replace(/\b\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?(?:\s*[x×]\s*\d+(?:\.\d+)?)?\b/g, protect);
-
-  let intencion = 'CONTAR_PRODUCTO';
-  if (/^(?:mas|agrega|agregar|sumale|sumar)\b/.test(s)) {
-    intencion = 'SUMAR';
-    s = s.replace(/^(?:mas|agrega|agregar|sumale|sumar)\s*/, '');
-  } else if (/^(?:menos|quita|quitar|restale|restar)\b/.test(s)) {
-    intencion = 'RESTAR';
-    s = s.replace(/^(?:menos|quita|quitar|restale|restar)\s*/, '');
-  } else if (/^(?:solo\s+hay|en\s+realidad\s+son|corrige\s+a|reemplaza\s+por|no\s+son)\b/.test(s)) {
-    intencion = 'REEMPLAZAR';
-    s = s.replace(/^(?:solo\s+hay|en\s+realidad\s+son|corrige\s+a|reemplaza\s+por|no\s+son)\s*/, '');
-  }
-
-  const exprRegexStart = /^(\d+(?:\.\d+)?(?:\s*(?:por|filas?\s+de|paquetes?\s+de|cajas?\s+de|\*|mas|\+|menos|\-)\s*\d+(?:\.\d+)?)*)\b/;
-  const exprRegexEnd = /\b(\d+(?:\.\d+)?(?:\s*(?:por|\*|mas|\+|menos|\-)\s*\d+(?:\.\d+)?)*)$/;
-
-  let rawExpr = null;
-  let rest = s;
-
-  const mStart = s.match(exprRegexStart);
-  if (mStart) {
-    rawExpr = mStart[1];
-    rest = s.slice(mStart[0].length).trim();
-  } else {
-    const mEnd = s.match(exprRegexEnd);
-    if (mEnd) {
-      rawExpr = mEnd[1];
-      rest = s.slice(0, mEnd.index).trim();
-    }
-  }
-
-  let cantidad = null;
-  let calculo = '';
-
-  if (rawExpr) {
-    const arith = rawExpr
-      .replace(/\b(?:filas?\s+de|paquetes?\s+de|cajas?\s+de|por)\b/g, '*')
-      .replace(/\bmas\b/g, '+')
-      .replace(/\bmenos\b/g, '-')
-      .replace(/\s+/g, '');
-
-    const val = evaluarExpresionSegura(arith);
-    if (val !== null) {
-      cantidad = val;
-      if (/[*+\-]/.test(arith)) {
-        calculo = arith;
-      }
-    }
-  }
-
-  if (cantidad !== null && rest) {
-    const tailOp = rest.match(/\b(mas|menos)\s+(\d+(?:\.\d+)?)$/);
-    if (tailOp) {
-      const sign = tailOp[1] === 'mas' ? '+' : '-';
-      const n2 = Number(tailOp[2]);
-      const baseExpr = calculo || String(cantidad);
-      const combined = baseExpr + sign + n2;
-      const val2 = evaluarExpresionSegura(combined);
-      if (val2 !== null) {
-        cantidad = val2;
-        calculo = combined;
-        rest = rest.slice(0, tailOp.index).trim();
-      }
-    }
-  }
-
-  let busquedaRest = rest;
-  medidasProtegidas.forEach((orig, idx) => {
-    busquedaRest = busquedaRest.replace(`__M${idx}__`, orig);
-  });
-
-  busquedaRest = busquedaRest
-    .replace(/^(?:unidades|unidad|piezas|pieza|bolsas|bolsa|rollos|rollo|cajas|caja|paquetes|paquete|hay|son|tengo)\s+(?:de\s+)?/, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  if (hayProductoFijado && !busquedaRest && !codigoExp && cantidad !== null && intencion === 'CONTAR_PRODUCTO') {
-    intencion = 'SUMAR';
-  }
-
-  return {
-    intencion,
-    codigo_explicitado: codigoExp,
-    cantidad,
-    calculo,
-    condicion,
-    zona: zonaDetectada,
-    busqueda: busquedaRest
-  };
 }
 
 /* ============================================================================
@@ -1004,6 +846,7 @@ function queryCatalogView() {
     : null;
 
   const hasSearch = Boolean(query) && !directExact;
+  const isTodosWaitingSearch = filterMode === 'todos' && !hasSearch && !directExact && !state.searchRaw.trim();
   const rawCleanCode = hasSearch ? query.replace(/\s+/g, '').toLowerCase() : '';
   const normQuery = hasSearch ? normalizarFerreteria(query) : '';
   const tokens = hasSearch ? Array.from(new Set((normQuery || rawCleanCode).split(' ').filter(Boolean))) : [];
@@ -1028,13 +871,13 @@ function queryCatalogView() {
       if (hasConfirmed) contados++;
     }
 
-    if (directExact) continue;
+    if (directExact || isTodosWaitingSearch) continue;
 
     // 2. Filtro rápido Todos / Pendientes / Ya contados
     if (filterMode === 'contados' && !hasConfirmed) continue;
     if (filterMode === 'pendientes' && hasConfirmed) continue;
 
-    // 3. Sin texto de búsqueda
+    // 3. Sin texto de búsqueda (solo para Pendientes y Ya contados)
     if (!hasSearch) {
       if (!inFam) continue;
       if (inLevel) plainList.push(it);
@@ -1062,6 +905,18 @@ function queryCatalogView() {
   };
   state.lastFilterCounts = counts;
 
+  if (isTodosWaitingSearch) {
+    return {
+      results: [],
+      totalMatches: 0,
+      hiddenMaestroCount: 0,
+      isRelaxed: false,
+      topExact: false,
+      isWaitingSearch: true,
+      counts
+    };
+  }
+
   if (directExact) {
     return {
       results: [directExact],
@@ -1069,6 +924,7 @@ function queryCatalogView() {
       hiddenMaestroCount: 0,
       isRelaxed: false,
       topExact: true,
+      isWaitingSearch: false,
       counts
     };
   }
@@ -1080,6 +936,7 @@ function queryCatalogView() {
       hiddenMaestroCount: hiddenMaestro,
       isRelaxed: false,
       topExact: false,
+      isWaitingSearch: false,
       counts
     };
   }
@@ -1101,6 +958,7 @@ function queryCatalogView() {
     hiddenMaestroCount: hiddenStrict > 0 ? hiddenStrict : hiddenRelaxed,
     isRelaxed: useRelaxed,
     topExact,
+    isWaitingSearch: false,
     counts
   };
 }
@@ -1651,52 +1509,190 @@ async function fetchLogProducto(codigo, target = 'pinned') {
 }
 
 /**
- * Fila compacta de 1 línea: HH:MM · Usuario [Alias] · Zona · Condición · +Cantidad (fórmula tenue / badge)
+ * Verifica si el usuario actual puede editar/corregir una fila del historial de tomas:
+ * - Pendiente en cola local (inv_ia_tx_queue): siempre editable sin llamar al servidor.
+ * - Confirmada en Sheet: SUPERVISOR sobre cualquier fila ACTIVO, u OPERADOR sobre filas propias
+ *   cuando hay bloque ABIERTO activo. Filas de otro compañero quedan en solo lectura.
  */
-function formatHistoryRowHtml(it, isPending = false) {
-  const hora = formatHoraCorta(it.fecha_hora);
-  const user = it.usuario || (state.session ? state.session.usuario : 'Op');
+function canUserEditHistoryItem(it, isPending = false) {
+  if (!state.session || !it) return false;
+  if (isPending) return true;
+  const uid = String(it.uuid || '').trim();
+  if (!uid) return false;
+  if (state.session.rol === 'SUPERVISOR') return true;
+
+  const bloque = state.session.bloque_activo;
+  const bloqueAbierto = Boolean(
+    bloque &&
+    bloque.id_bloque &&
+    String(bloque.estado || 'ABIERTO').trim().toUpperCase() === 'ABIERTO'
+  );
+  if (!bloqueAbierto) return false;
+
+  const sessionUser = String(state.session.usuario || '').trim().toLowerCase();
+  const rowUser = String(it.usuario || '').trim().toLowerCase();
+  return Boolean(sessionUser && rowUser && sessionUser === rowUser);
+}
+
+/**
+ * Calcula los totales y desglose por condición para la barra superior de "Historial de tomas".
+ */
+function buildHistoryTotalizerData(codigo, logData, pendingForCode, serverEntry) {
+  let confirmedTotal = 0;
+  let confirmedTomas = 0;
+
+  if (logData && Array.isArray(logData.items)) {
+    confirmedTotal = roundNum(Number(logData.total) || 0, 4);
+    confirmedTomas = Number(logData.tomas) || 0;
+  } else if (serverEntry && Number(serverEntry.n) > 0) {
+    confirmedTotal = roundNum(Number(serverEntry.t) || 0, 4);
+    confirmedTomas = Number(serverEntry.n) || 0;
+  }
+
+  const hasPending = Boolean(pendingForCode && pendingForCode.items && pendingForCode.items.length > 0);
+  const pendingTotal = hasPending ? roundNum(Number(pendingForCode.t) || 0, 4) : 0;
+  const pendingTomas = hasPending ? (Number(pendingForCode.n) || 0) : 0;
+  const hasPendingReconteo = Boolean(hasPending && pendingForCode.hasReconteo);
+
+  const totalGeneral = hasPendingReconteo
+    ? pendingTotal
+    : roundNum(confirmedTotal + pendingTotal, 4);
+  const totalTomas = hasPendingReconteo
+    ? pendingTomas
+    : (confirmedTomas + pendingTomas);
+
+  // Desglose por condición combinando tomas confirmadas activas + pendientes en cola
+  const condTotals = {};
+  if (!hasPendingReconteo && logData && Array.isArray(logData.items)) {
+    logData.items.forEach((it) => {
+      const c = String(it.condicion || 'BUENO').trim().toUpperCase();
+      condTotals[c] = roundNum((condTotals[c] || 0) + (Number(it.cantidad) || 0), 4);
+    });
+  }
+  if (hasPending) {
+    pendingForCode.items.forEach((tx) => {
+      const c = String(tx.condicion || 'BUENO').trim().toUpperCase();
+      condTotals[c] = roundNum((condTotals[c] || 0) + (Number(tx.cantidad) || 0), 4);
+    });
+  }
+
+  const condOrder = ['BUENO', 'DAÑADO', 'RETAZO', 'CUSTODIA'];
+  const condPretty = {
+    BUENO: 'Bueno',
+    'DAÑADO': 'Dañado',
+    DANADO: 'Dañado',
+    RETAZO: 'Retazo',
+    CUSTODIA: 'Custodia'
+  };
+
+  const allCondKeys = Array.from(new Set([...condOrder, ...Object.keys(condTotals)]));
+  const activeCondEntries = [];
+  allCondKeys.forEach((k) => {
+    if (condTotals[k] !== undefined && condTotals[k] !== 0) {
+      activeCondEntries.push(`${condPretty[k] || k}: ${formatQty(condTotals[k])}`);
+    }
+  });
+
+  const condBreakdownText = activeCondEntries.length > 1 ? activeCondEntries.join(' · ') : '';
+
+  const html = (totalTomas > 0 || hasPending)
+    ? `
+      <div class="history-tot-main">
+        <span class="history-tot-item">Total confirmado: <strong>${escapeHtml(formatQty(confirmedTotal))}</strong></span>
+        ${hasPending ? `<span class="history-tot-pending">+ ${escapeHtml(formatQty(pendingTotal))} pendientes en cola</span>` : ''}
+        <span class="history-tot-item">${totalTomas === 1 ? '1 toma' : totalTomas + ' tomas'}</span>
+        <span class="history-tot-grand">Total general: ${escapeHtml(formatQty(totalGeneral))}</span>
+      </div>
+      ${condBreakdownText ? `<div class="history-tot-conds">${escapeHtml(condBreakdownText)}</div>` : ''}`
+    : '';
+
+  return {
+    confirmedTotal,
+    confirmedTomas,
+    hasPending,
+    pendingTotal,
+    pendingTomas,
+    totalGeneral,
+    totalTomas,
+    condBreakdownText,
+    html
+  };
+}
+
+/**
+ * Fila compacta del historial con fecha/día + hora, fórmula intacta y clic directo si es editable.
+ */
+function formatHistoryRowHtml(it, isPending = false, codigoContext = '') {
+  const fechaLabel = formatFechaHoraHistorial(it.fecha_hora, false);
+  const fechaFull = formatFechaHoraHistorial(it.fecha_hora, true);
+  const user = String(it.usuario || (state.session ? state.session.usuario : 'Op')).trim();
   const aliasPart = it.device_alias ? ` [${it.device_alias}]` : '';
   const zonaPart = it.zona || it.ubicacion || 'Sin zona';
   const condPart = (it.condicion || 'BUENO').toUpperCase();
-  const calc = it.calculo || it.formula || '';
+  const calc = String(it.calculo || it.formula || '').trim();
   const qtyNum = Number(it.cantidad) || 0;
   const qtySign = qtyNum >= 0 ? '+' : '';
   const rondaTag = Number(it.ronda) >= 2 ? '<span class="micro-tag micro-tag-err" style="margin-right:4px;">R2</span>' : '';
+  const codigo = String(it.codigo || codigoContext || '').trim();
+  const editable = canUserEditHistoryItem(it, isPending);
+
+  const txKey = String(it.client_tx_id || it.uuid || '').trim();
+  const uuidStr = String(it.uuid || '').trim();
+  const editAttrs = editable
+    ? ` data-history-edit="1" data-pending="${isPending ? '1' : '0'}" data-tx-key="${escapeHtml(txKey)}" data-uuid="${escapeHtml(uuidStr)}" data-code="${escapeHtml(codigo)}"`
+    : '';
+  const editIconHtml = editable
+    ? '<span class="history-edit-icon" title="Editar / corregir toma">✎</span>'
+    : '';
 
   if (isPending) {
     const hasErr = Boolean(it.lastError);
-    const rowCls = hasErr ? 'history-row history-row--error' : 'history-row history-row--pending';
+    const rowCls = `history-row ${hasErr ? 'history-row--error' : 'history-row--pending'}${editable ? ' is-editable' : ''}`;
     const badgeCls = hasErr ? 'micro-tag micro-tag-err' : 'micro-tag micro-tag-pend';
     const badgeTxt = hasErr ? '⚠ Error' : '⏳ Pendiente';
     const qtyColor = hasErr ? 'var(--danger-text)' : 'var(--warn-text)';
+    const titleTxt = hasErr
+      ? `${it.lastError} · Clic para retirar de cola y corregir`
+      : `Pendiente en cola (${fechaFull}) · Clic para editar`;
 
     return `
-      <div class="${rowCls}" title="${hasErr ? escapeHtml(it.lastError) : 'Pendiente de confirmar en servidor'}">
+      <div class="${rowCls}"${editAttrs} title="${escapeHtml(titleTxt)}">
         <div class="history-row-main truncate">
           <span class="${badgeCls}" style="margin-right:4px;">${badgeTxt}</span>
-          ${rondaTag}<strong>${escapeHtml(hora)}</strong> · ${escapeHtml(user + aliasPart)} · ${escapeHtml(zonaPart)} · ${escapeHtml(condPart)}
+          ${rondaTag}<span class="history-date-tag">${escapeHtml(fechaLabel)}</span> · ${escapeHtml(user + aliasPart)} · ${escapeHtml(zonaPart)} · ${escapeHtml(condPart)}
           ${hasErr ? `<span style="color:var(--danger-text);font-weight:700;"> (${escapeHtml(it.lastError)})</span>` : ''}
         </div>
-        <div class="history-row-qty" style="color:${qtyColor};">
-          ${escapeHtml(qtySign + formatQty(qtyNum))}${calc ? `<span class="history-formula">(${escapeHtml(calc)})</span>` : ''}
+        <div class="history-row-right">
+          <div class="history-row-qty" style="color:${qtyColor};">
+            ${escapeHtml(qtySign + formatQty(qtyNum))}${calc ? `<span class="history-formula">(${escapeHtml(calc)})</span>` : ''}
+          </div>
+          ${editIconHtml}
         </div>
       </div>`;
   }
 
+  const rowCls = `history-row${editable ? ' is-editable' : ''}`;
+  const titleTxt = editable
+    ? `${fechaFull} · Clic para anular y corregir esta toma`
+    : `${fechaFull} · Registrado por ${user}`;
+
   return `
-    <div class="history-row">
+    <div class="${rowCls}"${editAttrs} title="${escapeHtml(titleTxt)}">
       <div class="history-row-main truncate">
-        ${rondaTag}<strong style="color:var(--text-primary);">${escapeHtml(hora)}</strong> · <span style="color:var(--text-primary);font-weight:650;">${escapeHtml(user + aliasPart)}</span> · ${escapeHtml(zonaPart)} · ${escapeHtml(condPart)}
+        ${rondaTag}<span class="history-date-tag">${escapeHtml(fechaLabel)}</span> · <span style="color:var(--text-primary);font-weight:650;">${escapeHtml(user + aliasPart)}</span> · ${escapeHtml(zonaPart)} · ${escapeHtml(condPart)}
       </div>
-      <div class="history-row-qty">
-        ${escapeHtml(qtySign + formatQty(qtyNum))}${calc ? `<span class="history-formula">(${escapeHtml(calc)})</span>` : ''}
+      <div class="history-row-right">
+        <div class="history-row-qty">
+          ${escapeHtml(qtySign + formatQty(qtyNum))}${calc ? `<span class="history-formula">(${escapeHtml(calc)})</span>` : ''}
+        </div>
+        ${editIconHtml}
       </div>
     </div>`;
 }
 
 function renderPinnedHistory() {
   const summaryEl = document.getElementById('pinned-log-summary');
+  const totEl = document.getElementById('pinned-log-totalizer');
   const listEl = document.getElementById('pinned-log-list');
   if (!summaryEl || !listEl || !state.pinned) return;
 
@@ -1708,30 +1704,31 @@ function renderPinnedHistory() {
   let pendingRowsHtml = '';
   if (pendingForCode && pendingForCode.items.length > 0) {
     const reversedPending = [...pendingForCode.items].reverse();
-    pendingRowsHtml = reversedPending.map((tx) => formatHistoryRowHtml(tx, true)).join('');
+    pendingRowsHtml = reversedPending.map((tx) => formatHistoryRowHtml(tx, true, codigo)).join('');
   }
 
   const confirmedRowsHtml = (log && Array.isArray(log.items) && log.items.length > 0)
-    ? log.items.map((it) => formatHistoryRowHtml(it, false)).join('')
+    ? log.items.map((it) => formatHistoryRowHtml(it, false, codigo)).join('')
     : '';
 
-  // Resumen superior del historial (sin mezclar confirmados con en cola)
-  const parts = [];
-  if (log && log.tomas > 0) {
-    parts.push(`Confirmado: ${formatQty(log.total)} (${log.tomas === 1 ? '1 toma' : log.tomas + ' tomas'})`);
-  } else if (serverEntry && serverEntry.n > 0) {
-    parts.push(`Confirmado: ${formatQty(serverEntry.t)} (${serverEntry.n === 1 ? '1 toma' : serverEntry.n + ' tomas'})`);
-  }
-  if (pendingForCode) {
-    parts.push(`⏳ +${formatQty(pendingForCode.t)} en cola`);
+  const totData = buildHistoryTotalizerData(codigo, log, pendingForCode, serverEntry);
+
+  if (totEl) {
+    if (totData.html) {
+      totEl.innerHTML = totData.html;
+      totEl.classList.remove('hidden');
+    } else {
+      totEl.innerHTML = '';
+      totEl.classList.add('hidden');
+    }
   }
 
-  if (parts.length > 0) {
-    summaryEl.textContent = parts.join(' · ');
+  if (totData.totalTomas > 0) {
+    summaryEl.textContent = totData.totalTomas === 1 ? '1 toma' : `${totData.totalTomas} tomas`;
   } else if (state.pinned.logLoading) {
     summaryEl.textContent = 'Consultando...';
   } else {
-    summaryEl.textContent = 'Sin tomas previas';
+    summaryEl.textContent = '0 tomas';
   }
 
   if (pendingRowsHtml || confirmedRowsHtml) {
@@ -1746,13 +1743,28 @@ function renderPinnedHistory() {
 }
 
 function renderLogModalContent(res) {
+  state.modalLogData = res || null;
   const sub = document.getElementById('modal-log-subtitle');
+  const totEl = document.getElementById('modal-log-totalizer');
   const body = document.getElementById('modal-log-body');
+  const codigo = state.modalLogCodigo || '';
+  const serverEntry = codigo ? state.acumuladoMap[codigo] : null;
 
-  const pendingForCode = state.modalLogCodigo ? (getPendingByCode()[state.modalLogCodigo] || null) : null;
+  const pendingForCode = codigo ? (getPendingByCode()[codigo] || null) : null;
   let pendingHtml = '';
   if (pendingForCode && pendingForCode.items.length > 0) {
-    pendingHtml = [...pendingForCode.items].reverse().map((tx) => formatHistoryRowHtml(tx, true)).join('');
+    pendingHtml = [...pendingForCode.items].reverse().map((tx) => formatHistoryRowHtml(tx, true, codigo)).join('');
+  }
+
+  const totData = buildHistoryTotalizerData(codigo, res, pendingForCode, serverEntry);
+  if (totEl) {
+    if (totData.html) {
+      totEl.innerHTML = totData.html;
+      totEl.classList.remove('hidden');
+    } else {
+      totEl.innerHTML = '';
+      totEl.classList.add('hidden');
+    }
   }
 
   if (!res || res.tomas <= 0) {
@@ -1763,10 +1775,9 @@ function renderLogModalContent(res) {
     return;
   }
 
-  const labelTomas = res.tomas === 1 ? '1 toma' : `${res.tomas} tomas`;
-  const pendSuffix = pendingForCode ? ` · ⏳ +${formatQty(pendingForCode.t)} en cola` : '';
-  sub.textContent = `Confirmado: ${formatQty(res.total)} (${labelTomas})${pendSuffix}`;
-  body.innerHTML = pendingHtml + (res.items || []).map((it) => formatHistoryRowHtml(it, false)).join('');
+  const labelTomas = totData.totalTomas === 1 ? '1 toma' : `${totData.totalTomas} tomas`;
+  sub.textContent = `Total general: ${formatQty(totData.totalGeneral)} (${labelTomas})`;
+  body.innerHTML = pendingHtml + (res.items || []).map((it) => formatHistoryRowHtml(it, false, codigo)).join('');
 }
 
 /* ============================================================================
@@ -2078,53 +2089,59 @@ function shortenDesc(desc, maxLen = 30) {
 
 function buildRecentInventoriedHtml() {
   const recent = getRecentInventoriedItems(3);
-  if (recent.length === 0) return '';
-
   const collapsedCls = state.recentCollapsed ? ' is-collapsed' : '';
   const chev = state.recentCollapsed ? '▸' : '▾';
+  const titleLabel = recent.length > 0
+    ? `Últimos ${recent.length} inventariados`
+    : 'Últimos 3 inventariados';
+
   let html = `
     <section class="recent-box${collapsedCls}" aria-label="Últimos inventariados">
       <button type="button" data-action="toggle-recent-box" class="recent-box-header no-select">
-        <span class="recent-box-title">Últimos ${recent.length} inventariados</span>
+        <span class="recent-box-title">${escapeHtml(titleLabel)}</span>
         <span class="recent-box-chevron">${chev}</span>
       </button>`;
 
   if (!state.recentCollapsed) {
-    html += '<div class="recent-list">';
-    recent.forEach((entry) => {
-      const catItem = state.catalogoMap.get(entry.codigo);
-      const shortDesc = catItem ? shortenDesc(catItem.d, state.isDesktop ? 38 : 24) : 'Artículo';
-      const hora = formatHoraCorta(entry.fecha_hora) || '--:--';
-      const qtySign = entry.cantidad >= 0 ? '+' : '';
-      const qtyTxt = qtySign + formatQty(entry.cantidad);
-      const zonaTxt = entry.zona || 'Sin zona';
-      const userTxt = (entry.usuario || 'Op') + (entry.device_alias ? ` [${entry.device_alias}]` : '');
-      const canCorrect = canUserCorrectRecent(entry);
+    if (recent.length === 0) {
+      html += '<div class="recent-empty">Aún sin conteos recientes en este bloque.</div>';
+    } else {
+      html += '<div class="recent-list">';
+      recent.forEach((entry) => {
+        const catItem = state.catalogoMap.get(entry.codigo);
+        const shortDesc = catItem ? shortenDesc(catItem.d, state.isDesktop ? 38 : 24) : 'Artículo';
+        const fechaTxt = formatFechaHoraHistorial(entry.fecha_hora, false) || '--:--';
+        const qtySign = entry.cantidad >= 0 ? '+' : '';
+        const qtyTxt = qtySign + formatQty(entry.cantidad);
+        const zonaTxt = entry.zona || 'Sin zona';
+        const userTxt = (entry.usuario || 'Op') + (entry.device_alias ? ` [${entry.device_alias}]` : '');
+        const canCorrect = canUserCorrectRecent(entry);
 
-      let rowCls = 'recent-row';
-      let statusPrefix = '';
-      let qtyCls = 'recent-qty';
-      if (entry._isPendingLocal) {
-        rowCls += entry._hasError ? ' recent-row--error' : ' recent-row--pending';
-        statusPrefix = entry._hasError
-          ? '<span class="micro-tag micro-tag-err" style="margin-right:4px;">⚠</span>'
-          : '<span class="micro-tag micro-tag-pend" style="margin-right:4px;">⏳</span>';
-        qtyCls += ' recent-qty--pending';
-      }
+        let rowCls = 'recent-row';
+        let statusPrefix = '';
+        let qtyCls = 'recent-qty';
+        if (entry._isPendingLocal) {
+          rowCls += entry._hasError ? ' recent-row--error' : ' recent-row--pending';
+          statusPrefix = entry._hasError
+            ? '<span class="micro-tag micro-tag-err" style="margin-right:4px;">⚠</span>'
+            : '<span class="micro-tag micro-tag-pend" style="margin-right:4px;">⏳</span>';
+          qtyCls += ' recent-qty--pending';
+        }
 
-      const corregirBtn = canCorrect
-        ? `<button type="button" data-action="correct-recent" data-recent-key="${escapeHtml(entry._key)}" class="recent-btn-corregir" title="Corregir esta toma">Corregir</button>`
-        : '';
+        const corregirBtn = canCorrect
+          ? `<button type="button" data-action="correct-recent" data-recent-key="${escapeHtml(entry._key)}" class="recent-btn-corregir" title="Corregir esta toma">Corregir</button>`
+          : '';
 
-      html += `
-        <div data-action="select-recent" data-code="${escapeHtml(entry.codigo)}" class="${rowCls}">
-          <div class="recent-row-main truncate">
-            ${statusPrefix}<strong class="tabular-nums" style="color:var(--text-primary);">${escapeHtml(hora)}</strong> · <span style="color:var(--text-primary);font-weight:650;">${escapeHtml(shortDesc)}</span> <span class="tabular-nums">(${escapeHtml(entry.codigo)})</span> · <span class="${qtyCls}">${escapeHtml(qtyTxt)}</span> · ${escapeHtml(zonaTxt)} · ${escapeHtml(userTxt)}
-          </div>
-          ${corregirBtn}
-        </div>`;
-    });
-    html += '</div>';
+        html += `
+          <div data-action="select-recent" data-code="${escapeHtml(entry.codigo)}" class="${rowCls}">
+            <div class="recent-row-main truncate">
+              ${statusPrefix}<strong class="tabular-nums" style="color:var(--text-primary);">${escapeHtml(fechaTxt)}</strong> · <span style="color:var(--text-primary);font-weight:650;">${escapeHtml(shortDesc)}</span> <span class="tabular-nums">(${escapeHtml(entry.codigo)})</span> · <span class="${qtyCls}">${escapeHtml(qtyTxt)}</span> · ${escapeHtml(zonaTxt)} · ${escapeHtml(userTxt)}
+            </div>
+            ${corregirBtn}
+          </div>`;
+      });
+      html += '</div>';
+    }
   }
 
   html += '</section>';
@@ -2134,7 +2151,7 @@ function buildRecentInventoriedHtml() {
 function focusSearchInputOnDesktop(selectAll = false) {
   if (!state.isDesktop) return;
   if (getOpenModalElement()) return;
-  if (state.isListeningFast || state.isRecordingIA) return;
+  if (state.isRecordingIA) return;
   requestAnimationFrame(() => {
     const searchEl = document.getElementById('search-input');
     if (!searchEl) return;
@@ -2145,32 +2162,170 @@ function focusSearchInputOnDesktop(selectAll = false) {
   });
 }
 
-function moveSearchKeyboardHighlight(delta) {
+function focusPinnedQtyInputOnDesktop() {
+  if (!state.isDesktop || !state.pinned) return;
+  if (getOpenModalElement()) return;
+  requestAnimationFrame(() => {
+    const qtyInput = document.getElementById('pinned-qty-input');
+    if (!qtyInput) return;
+    qtyInput.focus();
+    const len = qtyInput.value.length;
+    try { qtyInput.setSelectionRange(0, len); } catch (_) {}
+  });
+}
+
+/**
+ * Navegación tipo hoja de cálculo (Excel) con ArrowDown / ArrowUp en PC (>= 900px):
+ * - Actualiza .is-kb-active y .row-selected directamente en el DOM (sin reconstruir innerHTML).
+ * - Desplaza la fila activa con scrollIntoView({ block: 'nearest' }) dentro de .catalog-table-scroll.
+ * - Sincroniza el panel derecho en tiempo real y precarga log_producto con debounce (~180ms).
+ */
+function navigateTableByKeyboard(delta) {
   const total = state.lastRenderedResults.length;
   if (total === 0) return;
 
   let nextIdx;
   if (state.activeSearchIndex < 0) {
-    nextIdx = 0;
+    const pinnedIdx = state.pinned
+      ? state.lastRenderedResults.findIndex((it) => it.c === state.pinned.item.c)
+      : -1;
+    if (pinnedIdx >= 0) {
+      nextIdx = Math.max(0, Math.min(total - 1, pinnedIdx + delta));
+    } else {
+      nextIdx = 0;
+    }
   } else {
     nextIdx = Math.max(0, Math.min(total - 1, state.activeSearchIndex + delta));
   }
 
   state.activeSearchIndex = nextIdx;
   const container = document.getElementById('view-conteo');
-  if (!container) return;
+  if (container) {
+    container.querySelectorAll('tr.erp-row.is-kb-active, tr.erp-row.row-selected').forEach((tr) => {
+      tr.classList.remove('is-kb-active', 'row-selected');
+    });
+    const targetRow = container.querySelector(`tr.erp-row[data-row-idx="${nextIdx}"]`);
+    if (targetRow) {
+      targetRow.classList.add('is-kb-active', 'row-selected');
+      targetRow.scrollIntoView({ block: 'nearest' });
+    }
 
-  container.querySelectorAll('tr.erp-row.is-kb-active').forEach((tr) => tr.classList.remove('is-kb-active'));
-  const targetRow = container.querySelector(`tr.erp-row[data-row-idx="${nextIdx}"]`);
-  if (targetRow) {
-    targetRow.classList.add('is-kb-active');
-    targetRow.scrollIntoView({ block: 'nearest' });
+    // Si el foco estaba en un botón suelto (p. ej. un chip de pestaña), mover foco al contenedor
+    // de tabla para que Enter abra la fila en lugar de activar accidentalmente ese botón.
+    const activeEl = document.activeElement;
+    const searchEl = document.getElementById('search-input');
+    const qtyEl = document.getElementById('pinned-qty-input');
+    if (activeEl && activeEl !== searchEl && activeEl !== qtyEl && activeEl.tagName === 'BUTTON') {
+      const scrollBox = container.querySelector('.catalog-table-scroll');
+      if (scrollBox) {
+        try { scrollBox.focus({ preventScroll: true }); } catch (_) {}
+      }
+    }
+  }
+
+  // En celular no se sincroniza panel lateral por flechas
+  if (!state.isDesktop) return;
+
+  const targetItem = state.lastRenderedResults[nextIdx];
+  if (!targetItem) return;
+
+  const qtyInput = document.getElementById('pinned-qty-input');
+  const keepQtyFocus = document.activeElement === qtyInput;
+
+  if (!state.pinned || state.pinned.item.c !== targetItem.c) {
+    const vp = state.voicePending;
+    let expr = '';
+    if (vp && vp.calculo && evaluarExpresionSegura(vp.calculo) !== null) {
+      expr = String(vp.calculo).replace(/\s+/g, '');
+    } else if (vp && vp.quantity !== null && !isNaN(Number(vp.quantity))) {
+      expr = formatQty(Number(vp.quantity));
+    }
+
+    if (!state.keypadUserToggled) {
+      state.keypadOpen = !state.isDesktop;
+    }
+
+    state.pinned = {
+      item: targetItem,
+      ronda: 1,
+      ubicacionesRonda1: [],
+      condicion: (vp && vp.condicion) ? vp.condicion : 'BUENO',
+      expr,
+      decWarning: '',
+      audioTexto: (vp && vp.audioTexto) ? vp.audioTexto : '',
+      logData: null,
+      logLoading: true
+    };
+
+    renderPinnedPanel({ syncInputVal: true, focusOnSelect: keepQtyFocus });
+
+    if (state.kbLogDebounceTimer) clearTimeout(state.kbLogDebounceTimer);
+    state.kbLogDebounceTimer = setTimeout(() => {
+      state.kbLogDebounceTimer = null;
+      if (state.pinned && state.pinned.item.c === targetItem.c) {
+        fetchLogProducto(targetItem.c, 'pinned');
+      }
+    }, CONFIG.KB_LOG_DEBOUNCE_MS);
+  } else if (keepQtyFocus) {
+    focusPinnedQtyInputOnDesktop();
   }
 }
 
-function renderTable() {
+/**
+ * Abre/activa la fila resaltada con Enter (desde #search-input o desde la tabla)
+ * y enfoca #pinned-qty-input seleccionando el valor precargado.
+ */
+function activateHighlightedRowFromKeyboard() {
+  if (state.activeTab !== 'conteo' || state.lastRenderedResults.length === 0) return false;
+
+  const targetIdx = state.activeSearchIndex >= 0
+    ? state.activeSearchIndex
+    : 0;
+  const targetItem = state.lastRenderedResults[targetIdx];
+  if (!targetItem) return false;
+
+  state.activeSearchIndex = targetIdx;
+
+  // Si ya está sincronizado en el panel derecho por navegación con flechas, enfocar directo sin parpadear
+  if (state.pinned && state.pinned.item.c === targetItem.c) {
+    if (state.kbLogDebounceTimer) {
+      clearTimeout(state.kbLogDebounceTimer);
+      state.kbLogDebounceTimer = null;
+      fetchLogProducto(targetItem.c, 'pinned');
+    }
+    const container = document.getElementById('view-conteo');
+    if (container) {
+      container.querySelectorAll('tr.erp-row.is-kb-active, tr.erp-row.row-selected').forEach((tr) => {
+        tr.classList.remove('is-kb-active', 'row-selected');
+      });
+      const targetRow = container.querySelector(`tr.erp-row[data-row-idx="${targetIdx}"]`);
+      if (targetRow) {
+        targetRow.classList.add('is-kb-active', 'row-selected');
+        targetRow.scrollIntoView({ block: 'nearest' });
+      }
+    }
+    focusPinnedQtyInputOnDesktop();
+    return true;
+  }
+
+  const vp = state.voicePending;
+  pinProduct(targetItem, {
+    ronda: 1,
+    initialQty: vp ? vp.quantity : null,
+    initialFormula: vp ? vp.calculo : '',
+    initialCondicion: vp ? vp.condicion : 'BUENO',
+    audioTexto: vp ? vp.audioTexto : ''
+  });
+  return true;
+}
+
+function renderTable(options = {}) {
+  const { preserveScroll = false } = options;
   const container = document.getElementById('view-conteo');
   if (!container || !state.session) return;
+
+  const prevScrollEl = preserveScroll ? container.querySelector('.catalog-table-scroll') : null;
+  const prevScrollTop = prevScrollEl ? prevScrollEl.scrollTop : 0;
 
   const pendingByCode = getPendingByCode();
   const isSupervisor = state.session.rol === 'SUPERVISOR';
@@ -2179,12 +2334,13 @@ function renderTable() {
 
   state.lastRenderedResults = res.results;
   if (state.pendingKbReset) {
-    state.activeSearchIndex = state.searchRaw.trim()
-      ? (res.results.length > 0 ? 0 : -1)
-      : -1;
+    state.activeSearchIndex = res.results.length > 0 ? 0 : -1;
     state.pendingKbReset = false;
   } else if (state.activeSearchIndex >= res.results.length) {
     state.activeSearchIndex = res.results.length - 1;
+  } else if (state.activeSearchIndex < 0 && res.results.length > 0 && state.pinned) {
+    const pIdx = res.results.findIndex((it) => it.c === state.pinned.item.c);
+    if (pIdx >= 0) state.activeSearchIndex = pIdx;
   }
 
   // Actualizar chips con los conteos calculados en la misma pasada
@@ -2198,36 +2354,76 @@ function renderTable() {
 
   const nivelLabel = state.includeAllMaestro ? 'Todo el Maestro' : 'Nivel 1';
   const relaxTag = res.isRelaxed ? ' · Parcial' : '';
-  const queryTitle = state.searchQuery
-    ? `"${state.searchQuery}" (${res.totalMatches})`
-    : `${state.familiaActiva === 'TODAS' ? 'Catálogo' : state.familiaActiva} (${res.totalMatches})`;
+  const famLabel = state.familiaActiva === 'TODAS' ? 'Catálogo' : state.familiaActiva;
+  let queryTitle = famLabel;
+  if (res.isWaitingSearch) {
+    queryTitle = `Búsqueda en ${famLabel}`;
+  } else if (state.searchQuery) {
+    queryTitle = `"${state.searchQuery}"`;
+  } else if (state.activeFilter === 'pendientes') {
+    queryTitle = `Pendientes · ${famLabel}`;
+  } else if (state.activeFilter === 'contados') {
+    queryTitle = `Ya contados · ${famLabel}`;
+  }
+
+  const showingHtml = (!res.isWaitingSearch && res.totalMatches > 0)
+    ? `<span class="results-showing-count">Mostrando ${res.results.length} de ${res.totalMatches}</span>`
+    : '';
 
   html += `
     <div class="results-meta-bar">
       <span class="results-title truncate">${escapeHtml(queryTitle)}</span>
-      <span class="results-level-tag">${nivelLabel}${relaxTag}</span>
+      <div class="results-meta-right">
+        ${showingHtml}
+        <span class="results-level-tag">${nivelLabel}${relaxTag}</span>
+      </div>
     </div>`;
 
-  if (res.results.length === 0) {
+  if (res.isWaitingSearch) {
     html += `
-      <div class="empty-state-card">
-        <p class="empty-state-title">Sin coincidencias en ${nivelLabel}</p>
-        <p class="empty-state-sub">
-          ${!state.includeAllMaestro ? 'Toca "Buscar en todo el Maestro" o cambia el filtro.' : 'Puedes registrarlo con "+ Sin código".'}
-        </p>
+      <div class="empty-state-wrap">
+        <div class="empty-state-card">
+          <p class="empty-state-title">Escribe un producto, medida (3/4, #16, 2x4) o código para buscar...</p>
+          <p class="empty-state-sub">También admite cantidad + producto (ej. "15 fierro 1/2") o dictado con 🎙 Voz IA.</p>
+        </div>
+      </div>`;
+  } else if (res.results.length === 0) {
+    let emptyTitle = `Sin coincidencias en ${nivelLabel}`;
+    let emptySub = !state.includeAllMaestro
+      ? 'Toca "Buscar en todo el Maestro" o cambia el filtro.'
+      : 'Puedes registrarlo con "+ Sin código".';
+
+    if (!state.searchQuery && state.activeFilter === 'contados') {
+      emptyTitle = 'Aún sin productos contados en esta vista';
+      emptySub = 'Busca un producto en "Todos" o revisa "Pendientes" para iniciar el conteo.';
+    } else if (!state.searchQuery && state.activeFilter === 'pendientes') {
+      emptyTitle = '¡Sin pendientes en esta vista!';
+      emptySub = 'Todos los productos filtrados ya cuentan con al menos una toma confirmada.';
+    }
+
+    html += `
+      <div class="empty-state-wrap">
+        <div class="empty-state-card">
+          <p class="empty-state-title">${escapeHtml(emptyTitle)}</p>
+          <p class="empty-state-sub">${escapeHtml(emptySub)}</p>
+        </div>
       </div>`;
   } else {
+    const remaining = res.totalMatches - res.results.length;
+    const moreLabel = state.searchQuery ? `Ver más (+${remaining})` : `Cargar más (+${remaining})`;
+
     html += `
-      <div class="catalog-card">
-        <table class="erp-table">
-          <thead>
-            <tr>
-              <th>Producto</th>
-              ${verStock ? `<th class="${isSupervisor ? 'col-sist-sup' : 'col-sist'}">Sist.</th>` : ''}
-              <th class="${hasVoiceQty ? 'col-cont-voice' : 'col-cont'}">Cont.</th>
-            </tr>
-          </thead>
-          <tbody>`;
+      <div class="catalog-card catalog-card--scroll">
+        <div class="catalog-table-scroll" tabindex="-1" style="outline:none;">
+          <table class="erp-table">
+            <thead>
+              <tr>
+                <th>Producto</th>
+                ${verStock ? `<th class="${isSupervisor ? 'col-sist-sup' : 'col-sist'}">Sist.</th>` : ''}
+                <th class="${hasVoiceQty ? 'col-cont-voice' : 'col-cont'}">Cont.</th>
+              </tr>
+            </thead>
+            <tbody>`;
 
     res.results.forEach((item, idx) => {
       const acum = state.acumuladoMap[item.c];
@@ -2283,52 +2479,57 @@ function renderTable() {
           : '');
 
       html += `
-            <tr data-action="select-row" data-code="${escapeHtml(item.c)}" data-row-idx="${idx}" class="${rowCls}">
-              <td>
-                <div class="prod-desc line-clamp-2">
-                  ${isExactRow ? '<span class="exact-star">★</span>' : ''}${escapeHtml(item.d)}
-                </div>
-                <div class="prod-meta">
-                  ${statusMicroBadge}
-                  <span class="truncate tabular-nums">${escapeHtml(microParts)}</span>
-                  ${item.a === 0 ? '<span class="micro-tag micro-tag-inact">INACT</span>' : ''}
-                  ${item.st === 0 ? '<span class="micro-tag micro-tag-maestro">M</span>' : ''}
-                  ${priceTagHtml}
-                </div>
-              </td>
-              ${verStock ? `<td class="td-sist">${escapeHtml(sistText)}</td>` : ''}
-              <td style="text-align:right;">
-                <div class="td-cont-inner">
-                  ${quickSaveHtml}
-                  <button
-                    type="button"
-                    data-action="open-log"
-                    data-code="${escapeHtml(item.c)}"
-                    title="Abrir captura e historial de tomas"
-                    class="cont-cell-btn"
-                  >
-                    ${contHtml}
-                  </button>
-                  ${photoBtnHtml}
-                </div>
-              </td>
-            </tr>`;
+              <tr data-action="select-row" data-code="${escapeHtml(item.c)}" data-row-idx="${idx}" class="${rowCls}">
+                <td>
+                  <div class="prod-desc line-clamp-2">
+                    ${isExactRow ? '<span class="exact-star">★</span>' : ''}${escapeHtml(item.d)}
+                  </div>
+                  <div class="prod-meta">
+                    ${statusMicroBadge}
+                    <span class="truncate tabular-nums">${escapeHtml(microParts)}</span>
+                    ${item.a === 0 ? '<span class="micro-tag micro-tag-inact">INACT</span>' : ''}
+                    ${item.st === 0 ? '<span class="micro-tag micro-tag-maestro">M</span>' : ''}
+                    ${priceTagHtml}
+                  </div>
+                </td>
+                ${verStock ? `<td class="td-sist">${escapeHtml(sistText)}</td>` : ''}
+                <td style="text-align:right;">
+                  <div class="td-cont-inner">
+                    ${quickSaveHtml}
+                    <button
+                      type="button"
+                      data-action="open-log"
+                      data-code="${escapeHtml(item.c)}"
+                      title="Abrir captura e historial de tomas"
+                      class="cont-cell-btn"
+                    >
+                      ${contHtml}
+                    </button>
+                    ${photoBtnHtml}
+                  </div>
+                </td>
+              </tr>`;
     });
 
     html += `
-          </tbody>
-        </table>
+            </tbody>
+          </table>`;
+
+    if (remaining > 0) {
+      html += `
+          <div class="table-load-more-bar">
+            <button type="button" data-action="show-more" class="tonal-action-btn tonal-action-btn--accent tabular-nums">
+              ${escapeHtml(moreLabel)}
+            </button>
+          </div>`;
+    }
+
+    html += `
+        </div>
       </div>`;
   }
 
-  const remaining = res.totalMatches - res.results.length;
   html += '<div class="catalog-footer-actions">';
-  if (remaining > 0) {
-    html += `
-      <button type="button" data-action="show-more" class="tonal-action-btn tabular-nums">
-        Ver más (+${remaining})
-      </button>`;
-  }
   if (!state.includeAllMaestro) {
     const extraLabel = res.hiddenMaestroCount > 0 ? ` (+${res.hiddenMaestroCount})` : '';
     html += `
@@ -2350,6 +2551,11 @@ function renderTable() {
   html += buildRecentInventoriedHtml();
 
   container.innerHTML = html;
+
+  if (preserveScroll && prevScrollTop > 0) {
+    const nextScrollEl = container.querySelector('.catalog-table-scroll');
+    if (nextScrollEl) nextScrollEl.scrollTop = prevScrollTop;
+  }
 }
 
 function renderReconteoList() {
@@ -2548,6 +2754,11 @@ function pinProduct(item, options = {}) {
     scrollHistory = false
   } = options;
 
+  if (state.kbLogDebounceTimer) {
+    clearTimeout(state.kbLogDebounceTimer);
+    state.kbLogDebounceTimer = null;
+  }
+
   let expr = '';
   if (initialFormula && evaluarExpresionSegura(initialFormula) !== null) {
     expr = String(initialFormula).replace(/\s+/g, '');
@@ -2576,7 +2787,7 @@ function pinProduct(item, options = {}) {
   }
 
   renderPinnedPanel({ syncInputVal: true, focusOnSelect: !scrollHistory });
-  renderTable();
+  renderTable({ preserveScroll: true });
 
   if (scrollHistory) {
     requestAnimationFrame(() => {
@@ -2591,10 +2802,14 @@ function pinProduct(item, options = {}) {
 
 function unpinProduct(options = {}) {
   const { returnFocusSearch = false } = options;
+  if (state.kbLogDebounceTimer) {
+    clearTimeout(state.kbLogDebounceTimer);
+    state.kbLogDebounceTimer = null;
+  }
   if (!state.pinned) return;
   state.pinned = null;
   renderPinnedPanel();
-  renderTable();
+  renderTable({ preserveScroll: true });
   if (returnFocusSearch) {
     focusSearchInputOnDesktop(false);
   }
@@ -2919,9 +3134,11 @@ function clearSearchState() {
   state.searchQuery = '';
   state.searchExactCode = null;
   state.ignoreTypedQtyPrefix = false;
-  state.resultLimit = 10;
+  state.resultLimit = state.activeFilter === 'pendientes'
+    ? CONFIG.PENDIENTES_BATCH_SIZE
+    : (state.activeFilter === 'contados' ? CONFIG.CONTADOS_BATCH_SIZE : CONFIG.SEARCH_BATCH_SIZE);
   state.activeSearchIndex = -1;
-  state.pendingKbReset = false;
+  state.pendingKbReset = true;
   state.voicePending = null;
   const input = document.getElementById('search-input');
   if (input) input.value = '';
@@ -2931,182 +3148,43 @@ function clearSearchState() {
 }
 
 /* ============================================================================
- * 11. MOTOR DE VOZ HÍBRIDO (WEB SPEECH API LOCAL + RESPALDO IA 16kbps)
+ * 11. MOTOR DE VOZ IA UNIFICADO (MEDIARECORDER MONO 16kbps -> GEMINI)
  * ============================================================================ */
 
 function updateVoiceButtonsUI() {
-  const btnFast = document.getElementById('btn-voice-fast');
-  const iconFast = document.getElementById('voice-fast-icon');
-  const labelFast = document.getElementById('voice-fast-label');
   const btnIA = document.getElementById('btn-voice-ia');
+  const iconIA = document.getElementById('voice-ia-icon');
   const labelIA = document.getElementById('voice-ia-label');
 
-  const btnPanelVoice = document.getElementById('btn-panel-voice');
-  const panelVoiceIcon = document.getElementById('panel-voice-icon');
-  const panelVoiceLabel = document.getElementById('panel-voice-label');
   const btnPanelIA = document.getElementById('btn-panel-ia');
+  const panelIconIA = document.getElementById('panel-ia-icon');
+  const panelLabelIA = document.getElementById('panel-ia-label');
 
-  btnFast.classList.remove('is-recording', 'is-busy', 'ptt-recording');
-  btnIA.classList.remove('is-recording', 'is-busy', 'ptt-recording');
-  if (btnPanelVoice) btnPanelVoice.classList.remove('is-recording', 'ptt-recording');
-  if (btnPanelIA) btnPanelIA.classList.remove('is-recording', 'ptt-recording');
-
-  if (!state.speechSupported) {
-    btnIA.classList.add('hidden');
-    if (btnPanelIA) btnPanelIA.classList.add('hidden');
-
-    if (state.isRecordingIA) {
-      btnFast.classList.add('is-recording', 'ptt-recording');
-      iconFast.textContent = '🔴';
-      labelFast.textContent = 'GRABANDO IA...';
-      if (btnPanelVoice) {
-        btnPanelVoice.classList.add('is-recording', 'ptt-recording');
-        panelVoiceIcon.textContent = '🔴';
-        panelVoiceLabel.textContent = 'Stop';
-      }
-    } else if (state.isInterpretingIA) {
-      btnFast.classList.add('is-busy');
-      iconFast.textContent = '⏳';
-      labelFast.textContent = 'INTERPRETANDO...';
-      if (btnPanelVoice) {
-        panelVoiceIcon.textContent = '⏳';
-        panelVoiceLabel.textContent = '...';
-      }
-    } else {
-      iconFast.textContent = '🎤';
-      labelFast.textContent = state.pinned ? 'DICTAR CANTIDAD (IA)' : 'HABLAR (VOZ IA)';
-      if (btnPanelVoice) {
-        panelVoiceIcon.textContent = '🎤';
-        panelVoiceLabel.textContent = 'Voz IA';
-      }
-    }
-    return;
-  }
-
-  btnIA.classList.remove('hidden');
-  if (btnPanelIA) btnPanelIA.classList.remove('hidden');
-
-  if (state.isListeningFast) {
-    btnFast.classList.add('is-recording', 'ptt-recording');
-    iconFast.textContent = '🔴';
-    labelFast.textContent = 'ESCUCHANDO...';
-    if (btnPanelVoice) {
-      btnPanelVoice.classList.add('is-recording', 'ptt-recording');
-      panelVoiceIcon.textContent = '🔴';
-      panelVoiceLabel.textContent = 'Stop';
-    }
-  } else {
-    iconFast.textContent = '🎤';
-    labelFast.textContent = state.pinned ? 'DICTAR CANTIDAD' : 'VOZ RÁPIDA';
-    if (btnPanelVoice) {
-      panelVoiceIcon.textContent = '🎤';
-      panelVoiceLabel.textContent = 'Voz';
-    }
-  }
+  if (btnIA) btnIA.classList.remove('is-recording', 'is-busy', 'ptt-recording');
+  if (btnPanelIA) btnPanelIA.classList.remove('is-recording', 'is-busy', 'ptt-recording');
 
   if (state.isRecordingIA) {
-    btnIA.classList.add('is-recording', 'ptt-recording');
-    labelIA.textContent = 'STOP';
-    if (btnPanelIA) {
-      btnPanelIA.classList.add('is-recording', 'ptt-recording');
-      btnPanelIA.textContent = '🔴 Stop';
-    }
+    if (btnIA) btnIA.classList.add('is-recording', 'ptt-recording');
+    if (iconIA) iconIA.textContent = '🔴';
+    if (labelIA) labelIA.textContent = 'Stop';
+
+    if (btnPanelIA) btnPanelIA.classList.add('is-recording', 'ptt-recording');
+    if (panelIconIA) panelIconIA.textContent = '🔴';
+    if (panelLabelIA) panelLabelIA.textContent = 'Stop';
   } else if (state.isInterpretingIA) {
-    btnIA.classList.add('is-busy');
-    labelIA.textContent = '...';
-    if (btnPanelIA) btnPanelIA.textContent = '⏳';
+    if (btnIA) btnIA.classList.add('is-busy');
+    if (iconIA) iconIA.textContent = '⏳';
+    if (labelIA) labelIA.textContent = 'IA...';
+
+    if (btnPanelIA) btnPanelIA.classList.add('is-busy');
+    if (panelIconIA) panelIconIA.textContent = '⏳';
+    if (panelLabelIA) panelLabelIA.textContent = 'IA...';
   } else {
-    labelIA.textContent = 'IA';
-    if (btnPanelIA) btnPanelIA.textContent = '✨ IA';
-  }
-}
+    if (iconIA) iconIA.textContent = '🎙';
+    if (labelIA) labelIA.textContent = 'Voz IA';
 
-function toggleFastSpeech() {
-  if (!state.speechSupported) {
-    toggleIARecording();
-    return;
-  }
-
-  if (state.isListeningFast && state.speechRec) {
-    try { state.speechRec.stop(); } catch (_) {}
-    return;
-  }
-
-  const SpeechRecClass = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const rec = new SpeechRecClass();
-  rec.lang = 'es-PE';
-  rec.interimResults = true;
-  rec.continuous = false;
-  rec.maxAlternatives = 1;
-
-  let finalTranscript = '';
-
-  rec.onstart = () => {
-    state.isListeningFast = true;
-    playBeep('start');
-    vibrate(25);
-    updateVoiceButtonsUI();
-    showLiveVoiceBar('🎤 Escuchando...');
-  };
-
-  rec.onresult = (event) => {
-    let interim = '';
-    for (let i = event.resultIndex; i < event.results.length; i++) {
-      const res = event.results[i];
-      if (res.isFinal) finalTranscript += res[0].transcript + ' ';
-      else interim += res[0].transcript;
-    }
-    const live = (finalTranscript + interim).trim();
-    if (live) {
-      showLiveVoiceBar('🎤 ' + live);
-      if (!state.pinned) {
-        const parsedLive = parsearVozLocal(live, false);
-        if (parsedLive.busqueda) {
-          state.searchQuery = parsedLive.busqueda;
-          state.searchExactCode = parsedLive.codigo_explicitado;
-          document.getElementById('search-input').value = parsedLive.busqueda;
-          document.getElementById('btn-clear-search').classList.remove('hidden');
-          renderTable();
-        }
-      }
-    }
-  };
-
-  rec.onerror = (ev) => {
-    state.isListeningFast = false;
-    updateVoiceButtonsUI();
-    if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
-      showToast('Voz rápida: ' + ev.error + '. Puedes usar el botón IA.');
-    }
-  };
-
-  rec.onend = () => {
-    state.isListeningFast = false;
-    playBeep('stop');
-    updateVoiceButtonsUI();
-    const text = finalTranscript.trim();
-    if (text) {
-      const parsed = parsearVozLocal(text, Boolean(state.pinned));
-      applyVoiceCommand({
-        intencion: parsed.intencion,
-        codigo_explicitado: parsed.codigo_explicitado,
-        busqueda: parsed.busqueda,
-        cantidad: parsed.cantidad,
-        calculo: parsed.calculo,
-        condicion: parsed.condicion,
-        zona: parsed.zona,
-        transcripcion: text
-      });
-    }
-  };
-
-  state.speechRec = rec;
-  try {
-    rec.start();
-  } catch (err) {
-    state.isListeningFast = false;
-    updateVoiceButtonsUI();
-    showToast('No se pudo iniciar micrófono: ' + err.message);
+    if (panelIconIA) panelIconIA.textContent = '🎙';
+    if (panelLabelIA) panelLabelIA.textContent = 'Voz IA';
   }
 }
 
@@ -3123,7 +3201,7 @@ async function startIARecording() {
   if (state.isRecordingIA || state.isInterpretingIA) return;
   if (!navigator.onLine) {
     playBeep('error');
-    showToast('Sin señal para modo IA. Usa Voz Rápida o búsqueda por texto.');
+    showToast('Sin señal para Voz IA. Usa el buscador por texto.');
     return;
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -3167,7 +3245,7 @@ async function startIARecording() {
     playBeep('start');
     vibrate(30);
     updateVoiceButtonsUI();
-    showLiveVoiceBar('✨ Grabando audio IA (16 kbps)...');
+    showLiveVoiceBar('🎙 Grabando Voz IA (16 kbps)...');
   } catch (err) {
     stopMediaStreamTracks();
     playBeep('error');
@@ -3186,11 +3264,6 @@ function stopIARecording() {
   } catch (_) {
     stopMediaStreamTracks();
   }
-}
-
-function toggleIARecording() {
-  if (state.isRecordingIA) stopIARecording();
-  else startIARecording();
 }
 
 function stopMediaStreamTracks() {
@@ -3215,7 +3288,7 @@ function blobToBase64(blob) {
 async function sendAudioToGemini(blob, mimeType) {
   state.isInterpretingIA = true;
   updateVoiceButtonsUI();
-  showLiveVoiceBar('✨ Interpretando con Gemini IA...');
+  showLiveVoiceBar('🎙 Interpretando con Gemini IA...');
 
   try {
     const audioBase64 = await blobToBase64(blob);
@@ -3229,11 +3302,11 @@ async function sendAudioToGemini(blob, mimeType) {
     applyVoiceCommand({
       intencion: res.intencion || 'CONTAR_PRODUCTO',
       codigo_explicitado: res.codigo_explicitado || null,
-      busqueda: res.busqueda_normalizada || '',
+      busqueda: res.busqueda_normalizada || res.termino_busqueda || '',
       cantidad: res.cantidad !== undefined && res.cantidad !== null ? Number(res.cantidad) : null,
       calculo: res.calculo_detectado || '',
       condicion: res.condicion || 'BUENO',
-      zona: res.cambio_ubicacion || null,
+      zona: res.zona || res.cambio_ubicacion || null,
       transcripcion: res.transcripcion || ''
     });
   } catch (err) {
@@ -3286,21 +3359,21 @@ function applyVoiceCommand(cmd) {
       playBeep('stop');
       return;
     }
-    if (intencion === 'SUMAR' && cantidad !== null) {
+    if ((intencion === 'SUMAR' || (intencion === 'CONTAR_PRODUCTO' && !codigo_explicitado && !busqueda)) && cantidad !== null) {
       if (condicion !== 'BUENO') state.pinned.condicion = condicion;
       appendTermToPinnedExpr('+', cantidad, calculo);
       state.pinned.audioTexto = [state.pinned.audioTexto, transcripcion].filter(Boolean).join(' | ');
-      renderPinnedPanel({ syncInputVal: true });
+      renderPinnedPanel({ syncInputVal: true, focusOnSelect: state.isDesktop });
       playBeep('success');
-      showLiveVoiceBar(`🎤 +${formatQty(cantidad)}${calculo ? ' (' + calculo + ')' : ''}`);
+      showLiveVoiceBar(`🎙 +${formatQty(cantidad)}${calculo ? ' (' + calculo + ')' : ''}`);
       return;
     }
     if (intencion === 'RESTAR' && cantidad !== null) {
       appendTermToPinnedExpr('-', cantidad, calculo);
       state.pinned.audioTexto = [state.pinned.audioTexto, transcripcion].filter(Boolean).join(' | ');
-      renderPinnedPanel({ syncInputVal: true });
+      renderPinnedPanel({ syncInputVal: true, focusOnSelect: state.isDesktop });
       playBeep('stop');
-      showLiveVoiceBar(`🎤 -${formatQty(cantidad)}`);
+      showLiveVoiceBar(`🎙 -${formatQty(cantidad)}`);
       return;
     }
     if (intencion === 'REEMPLAZAR' && cantidad !== null) {
@@ -3309,9 +3382,9 @@ function applyVoiceCommand(cmd) {
         ? String(calculo).replace(/\s+/g, '')
         : formatQty(cantidad);
       state.pinned.audioTexto = [state.pinned.audioTexto, transcripcion].filter(Boolean).join(' | ');
-      renderPinnedPanel({ syncInputVal: true });
+      renderPinnedPanel({ syncInputVal: true, focusOnSelect: state.isDesktop });
       playBeep('success');
-      showLiveVoiceBar(`🎤 Total = ${formatQty(cantidad)}`);
+      showLiveVoiceBar(`🎙 Total = ${formatQty(cantidad)}`);
       return;
     }
   } else if (intencion === 'BORRAR_ULTIMO' && state.lastSavedForUndo) {
@@ -3324,7 +3397,8 @@ function applyVoiceCommand(cmd) {
     state.searchQuery = state.searchRaw;
     state.searchExactCode = codigo_explicitado;
     state.ignoreTypedQtyPrefix = false;
-    state.resultLimit = 10;
+    state.resultLimit = CONFIG.SEARCH_BATCH_SIZE;
+    state.pendingKbReset = true;
     state.voicePending = cantidad !== null
       ? { quantity: cantidad, calculo: calculo || '', condicion: condicion || 'BUENO', audioTexto: transcripcion || '' }
       : null;
@@ -3334,7 +3408,7 @@ function applyVoiceCommand(cmd) {
     document.getElementById('btn-clear-search').classList.remove('hidden');
 
     const qtyLabel = cantidad !== null ? ` · Cant: ${formatQty(cantidad)}${calculo ? ' (' + calculo + ')' : ''}` : '';
-    showLiveVoiceBar(`🎤 "${transcripcion || state.searchQuery}"${qtyLabel}`);
+    showLiveVoiceBar(`🎙 "${transcripcion || state.searchQuery}"${qtyLabel}`);
     renderTable();
 
     const res = queryCatalogView();
@@ -3350,7 +3424,7 @@ function applyVoiceCommand(cmd) {
     return;
   }
 
-  showLiveVoiceBar(transcripcion ? `🎤 "${transcripcion}" (sin acción)` : '');
+  showLiveVoiceBar(transcripcion ? `🎙 "${transcripcion}" (sin acción)` : '');
 }
 
 /* ============================================================================
@@ -3573,11 +3647,51 @@ function openPerfilModal() {
   openModal('modal-perfil');
 }
 
-function handleCorrectRecentAction(recentKey) {
-  if (!state.session || !recentKey) return;
-  const recentList = getRecentInventoriedItems(6);
-  const entry = recentList.find((r) => r._key === recentKey);
-  if (!entry || !canUserCorrectRecent(entry)) return;
+function preloadEntryIntoPinnedForm(item, entryData) {
+  const formulaRaw = String(entryData.formula || entryData.calculo || '').trim();
+  const qtyVal = entryData.cantidad !== undefined && entryData.cantidad !== null
+    ? Number(entryData.cantidad)
+    : null;
+  const condVal = String(entryData.condicion || 'BUENO').trim().toUpperCase();
+  const zonaVal = String(entryData.zona || entryData.ubicacion || '').trim();
+  const rondaVal = Math.max(1, Number(entryData.ronda) || 1);
+
+  if (zonaVal) setOrAddZona(zonaVal);
+
+  // Si ya está abierto el mismo producto en el panel, conservar su logData y precargar arriba directo
+  if (state.pinned && state.pinned.item.c === item.c) {
+    let expr = '';
+    if (formulaRaw && evaluarExpresionSegura(formulaRaw) !== null) {
+      expr = formulaRaw.replace(/\s+/g, '');
+    } else if (qtyVal !== null && !isNaN(qtyVal)) {
+      expr = formatQty(qtyVal);
+    }
+    state.pinned.ronda = rondaVal;
+    state.pinned.condicion = condVal || 'BUENO';
+    state.pinned.expr = expr;
+    state.pinned.audioTexto = entryData.audio_texto || '';
+    renderPinnedPanel({ syncInputVal: true, focusOnSelect: true });
+    renderTable({ preserveScroll: true });
+    return;
+  }
+
+  pinProduct(item, {
+    ronda: rondaVal,
+    initialQty: qtyVal,
+    initialFormula: formulaRaw,
+    initialCondicion: condVal || 'BUENO',
+    audioTexto: entryData.audio_texto || ''
+  });
+}
+
+/**
+ * Flujo unificado de edición / corrección tanto desde "Historial de tomas" como desde "Últimos 3":
+ * - Si está pendiente en inv_ia_tx_queue: se retira localmente sin llamar al servidor y se precarga.
+ * - Si está confirmada en Sheet: valida permiso, abre #modal-corregir con fecha/hora, zona,
+ *   condición y cantidad anterior, y al confirmar ejecuta anular_conteo.
+ */
+function startEditCountEntry(entry) {
+  if (!state.session || !entry || !entry.codigo) return;
 
   const item = state.catalogoMap.get(entry.codigo) || {
     c: entry.codigo,
@@ -3592,52 +3706,125 @@ function handleCorrectRecentAction(recentKey) {
     st: 1
   };
 
-  // Caso A: Aún pendiente en inv_ia_tx_queue (no subida al servidor)
-  const localTx = state.txQueue.find(
-    (q) => String(q.client_tx_id || q.uuid).trim() === String(entry.client_tx_id || entry.uuid).trim()
-  );
+  // Caso A: Pendiente en cola local inv_ia_tx_queue (no subida aún al servidor)
+  const targetTxKey = String(entry.client_tx_id || entry.uuid || '').trim();
+  const localTx = targetTxKey
+    ? state.txQueue.find((q) => {
+        const qTx = String(q.client_tx_id || '').trim();
+        const qUid = String(q.uuid || '').trim();
+        return (qTx && qTx === targetTxKey) || (qUid && qUid === targetTxKey);
+      })
+    : null;
 
   if (localTx) {
-    const targetId = String(localTx.client_tx_id || localTx.uuid).trim();
-    state.txQueue = state.txQueue.filter((q) => String(q.client_tx_id || q.uuid).trim() !== targetId);
+    const removeId = String(localTx.client_tx_id || localTx.uuid).trim();
+    state.txQueue = state.txQueue.filter((q) => String(q.client_tx_id || q.uuid).trim() !== removeId);
     const withErr = state.txQueue.find((t) => t.lastError);
     state.txFailed = Boolean(withErr);
     state.lastTxError = withErr ? withErr.lastError : '';
-    if (state.lastSavedForUndo && state.lastSavedForUndo.uuid === targetId) {
+    if (state.lastSavedForUndo && state.lastSavedForUndo.uuid === removeId) {
       hideToast();
       state.lastSavedForUndo = null;
     }
     saveTxQueue();
+    closeModal('modal-log-producto');
 
-    if (localTx.zona) setOrAddZona(localTx.zona);
-    pinProduct(item, {
-      ronda: Number(localTx.ronda) || 1,
-      initialQty: localTx.cantidad,
-      initialFormula: localTx.formula || localTx.calculo || '',
-      initialCondicion: localTx.condicion || 'BUENO',
-      audioTexto: localTx.audio_texto || ''
-    });
-    showToast(`✏ Retirado de cola local (${item.c}). Ajusta la cantidad y guarda.`);
+    preloadEntryIntoPinnedForm(item, localTx);
+    showToast(`✎ Retirado de cola local (${item.c}). Ajusta la cantidad y guarda.`);
     return;
   }
 
-  // Caso B: Ya confirmada en el Sheet -> confirmación breve + anular_conteo auditado
+  // Caso B: Confirmada en Google Sheets
+  if (!canUserEditHistoryItem(entry, false)) return;
+
   if (!navigator.onLine) {
     playBeep('error');
     showToast('Sin conexión para anular un registro ya confirmado en el Sheet.');
     return;
   }
 
-  state.modalCorregirEntry = entry;
+  state.modalCorregirEntry = {
+    uuid: String(entry.uuid || '').trim(),
+    codigo: item.c,
+    cantidad: Number(entry.cantidad) || 0,
+    formula: String(entry.formula || entry.calculo || '').trim(),
+    condicion: String(entry.condicion || 'BUENO').trim().toUpperCase(),
+    zona: String(entry.zona || entry.ubicacion || '').trim(),
+    fecha_hora: entry.fecha_hora || '',
+    usuario: String(entry.usuario || '').trim(),
+    ronda: Math.max(1, Number(entry.ronda) || 1)
+  };
+
+  const errEl = document.getElementById('modal-corregir-error');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
   const summaryEl = document.getElementById('modal-corregir-summary');
-  const qtySign = entry.cantidad >= 0 ? '+' : '';
+  const qtySign = state.modalCorregirEntry.cantidad >= 0 ? '+' : '';
+  const formulaNote = state.modalCorregirEntry.formula ? ` (${state.modalCorregirEntry.formula})` : '';
+  const fechaHoraTxt = formatFechaHoraHistorial(state.modalCorregirEntry.fecha_hora, true);
+
   summaryEl.innerHTML = `
     <div><strong>${escapeHtml(item.c)} · ${escapeHtml(item.d)}</strong></div>
-    <div>Toma a anular: <strong>${escapeHtml(qtySign + formatQty(entry.cantidad))} ${escapeHtml(item.u)}</strong> · ${escapeHtml(entry.zona || 'Sin zona')} · ${escapeHtml(entry.usuario || '')}</div>`;
+    <div>Fecha y hora: <strong class="tabular-nums">${escapeHtml(fechaHoraTxt)}</strong></div>
+    <div>Zona: <strong>${escapeHtml(state.modalCorregirEntry.zona || 'Sin zona')}</strong> · Condición: <strong>${escapeHtml(state.modalCorregirEntry.condicion)}</strong></div>
+    <div>Cantidad anterior: <strong class="tabular-nums">${escapeHtml(qtySign + formatQty(state.modalCorregirEntry.cantidad))} ${escapeHtml(item.u)}${escapeHtml(formulaNote)}</strong>${state.modalCorregirEntry.usuario ? ` · ${escapeHtml(state.modalCorregirEntry.usuario)}` : ''}</div>`;
+
   openModal('modal-corregir');
   requestAnimationFrame(() => {
     const btn = document.getElementById('btn-confirm-corregir');
     if (btn) btn.focus();
+  });
+}
+
+function handleCorrectRecentAction(recentKey) {
+  if (!state.session || !recentKey) return;
+  const recentList = getRecentInventoriedItems(6);
+  const entry = recentList.find((r) => r._key === recentKey);
+  if (!entry || !canUserCorrectRecent(entry)) return;
+  startEditCountEntry(entry);
+}
+
+function handleHistoryRowClick(e) {
+  const rowEl = e.target.closest('[data-history-edit="1"]');
+  if (!rowEl || !state.session) return;
+
+  const isPending = rowEl.getAttribute('data-pending') === '1';
+  const txKey = String(rowEl.getAttribute('data-tx-key') || '').trim();
+  const uuid = String(rowEl.getAttribute('data-uuid') || '').trim();
+  const codigo = String(rowEl.getAttribute('data-code') || (state.pinned ? state.pinned.item.c : '')).trim();
+
+  if (isPending || txKey) {
+    const localTx = state.txQueue.find((q) => {
+      const qTx = String(q.client_tx_id || '').trim();
+      const qUid = String(q.uuid || '').trim();
+      return (txKey && (qTx === txKey || qUid === txKey)) || (uuid && qUid === uuid);
+    });
+    if (localTx) {
+      startEditCountEntry(localTx);
+      return;
+    }
+  }
+
+  if (!uuid) return;
+
+  let confirmedItem = null;
+  if (state.pinned && state.pinned.logData && Array.isArray(state.pinned.logData.items)) {
+    confirmedItem = state.pinned.logData.items.find((x) => String(x.uuid || '').trim() === uuid);
+  }
+  if (!confirmedItem && state.modalLogData && Array.isArray(state.modalLogData.items)) {
+    confirmedItem = state.modalLogData.items.find((x) => String(x.uuid || '').trim() === uuid);
+  }
+  if (!confirmedItem && Array.isArray(state.ultimosBloque)) {
+    confirmedItem = state.ultimosBloque.find((x) => String(x.uuid || '').trim() === uuid);
+  }
+  if (!confirmedItem) return;
+
+  startEditCountEntry({
+    ...confirmedItem,
+    codigo: confirmedItem.codigo || codigo
   });
 }
 
@@ -3648,17 +3835,35 @@ async function confirmCorregirSheetEntry() {
     return;
   }
 
+  const errEl = document.getElementById('modal-corregir-error');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
   const btn = document.getElementById('btn-confirm-corregir');
   btn.disabled = true;
   btn.textContent = 'Anulando...';
 
   try {
     await callGasApi('anular_conteo', { uuid: entry.uuid });
-    state.ultimosBloque = state.ultimosBloque.filter((u) => String(u.uuid || '').trim() !== entry.uuid);
-    closeModal('modal-corregir');
-    state.modalCorregirEntry = null;
 
-    await fetchResumenBloque(true);
+    // Éxito confirmado: actualizar caché local, cerrar modal, precargar datos y refrescar servidor
+    state.ultimosBloque = state.ultimosBloque.filter((u) => String(u.uuid || '').trim() !== entry.uuid);
+    if (state.pinned && state.pinned.item.c === entry.codigo && state.pinned.logData && Array.isArray(state.pinned.logData.items)) {
+      const remainingItems = state.pinned.logData.items.filter((x) => String(x.uuid || '').trim() !== entry.uuid);
+      const newTotal = remainingItems.reduce((acc, x) => roundNum(acc + (Number(x.cantidad) || 0), 4), 0);
+      state.pinned.logData = {
+        ...state.pinned.logData,
+        items: remainingItems,
+        total: newTotal,
+        tomas: remainingItems.length
+      };
+    }
+
+    closeModal('modal-corregir');
+    closeModal('modal-log-producto');
+    state.modalCorregirEntry = null;
 
     const item = state.catalogoMap.get(entry.codigo) || {
       c: entry.codigo,
@@ -3673,19 +3878,23 @@ async function confirmCorregirSheetEntry() {
       st: 1
     };
 
-    if (entry.zona) setOrAddZona(entry.zona);
-    pinProduct(item, {
-      ronda: 1,
-      initialQty: entry.cantidad,
-      initialFormula: entry.formula || '',
-      initialCondicion: entry.condicion || 'BUENO'
-    });
+    preloadEntryIntoPinnedForm(item, entry);
+
+    // Actualizar resumen_bloque y log_producto reales desde el servidor
+    fetchResumenBloque(true);
+    fetchLogProducto(item.c, 'pinned');
 
     playBeep('stop');
     showToast(`↩ Toma anterior anulada (${item.c}). Ingresa la cantidad correcta y pulsa Enter.`);
   } catch (err) {
+    // Si anular_conteo falla: mostrar error real y NO abrir ni precargar nada
+    const realMsg = (err && err.message) ? err.message : String(err);
     playBeep('error');
-    showToast('No se pudo anular: ' + err.message);
+    if (errEl) {
+      errEl.textContent = realMsg;
+      errEl.classList.remove('hidden');
+    }
+    showToast('No se pudo anular: ' + realMsg);
   } finally {
     btn.disabled = false;
     btn.textContent = 'Anular y corregir';
@@ -3730,7 +3939,9 @@ function applyParsedSearch(rawValue, selectHighlightedOnEnter = false) {
   const raw = String(rawValue || '').trim();
   state.searchRaw = raw;
   state.searchExactCode = null;
-  state.resultLimit = 10;
+  state.resultLimit = raw
+    ? CONFIG.SEARCH_BATCH_SIZE
+    : (state.activeFilter === 'pendientes' ? CONFIG.PENDIENTES_BATCH_SIZE : CONFIG.CONTADOS_BATCH_SIZE);
   state.pendingKbReset = true;
 
   let nextQuery = raw;
@@ -3761,19 +3972,7 @@ function applyParsedSearch(rawValue, selectHighlightedOnEnter = false) {
   else renderTable();
 
   if (selectHighlightedOnEnter) {
-    const targetIdx = state.activeSearchIndex >= 0
-      ? state.activeSearchIndex
-      : (state.lastRenderedResults.length === 1 ? 0 : -1);
-    if (targetIdx >= 0 && state.lastRenderedResults[targetIdx]) {
-      const vp = state.voicePending;
-      pinProduct(state.lastRenderedResults[targetIdx], {
-        ronda: 1,
-        initialQty: vp ? vp.quantity : null,
-        initialFormula: vp ? vp.calculo : '',
-        initialCondicion: vp ? vp.condicion : 'BUENO',
-        audioTexto: vp ? vp.audioTexto : ''
-      });
-    }
+    activateHighlightedRowFromKeyboard();
   }
 }
 
@@ -3822,7 +4021,7 @@ function bindEvents() {
     desktopMql.addListener(onMediaChange);
   }
 
-  // --- Tecla global Esc (cierra modal abierto o panel seleccionado y devuelve foco a búsqueda en PC) ---
+  // --- Teclado global en PC: Esc + navegación tipo Excel con ArrowDown/ArrowUp + Enter desde tabla ---
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       const openModalEl = getOpenModalElement();
@@ -3834,6 +4033,38 @@ function bindEvents() {
       if (state.pinned) {
         e.preventDefault();
         unpinProduct({ returnFocusSearch: true });
+      }
+      return;
+    }
+
+    // Navegación global tipo hoja de cálculo exclusiva para PC (>= 900px), sin modal abierto y en vista Conteo
+    if (!state.isDesktop || !state.session || state.activeTab !== 'conteo') return;
+    if (getOpenModalElement()) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+    const target = e.target;
+    const tag = target && target.tagName ? target.tagName : '';
+    if (tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const searchEl = document.getElementById('search-input');
+      if (target === searchEl && state.searchDebounceTimer) {
+        clearTimeout(state.searchDebounceTimer);
+        state.searchDebounceTimer = null;
+        applyParsedSearch(searchEl.value, false);
+      }
+      if (state.lastRenderedResults.length === 0) return;
+      e.preventDefault();
+      navigateTableByKeyboard(e.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+
+    // Enter desde la tabla / fondo (fuera de inputs y botones interactivos) abre/enfoca #pinned-qty-input
+    if (e.key === 'Enter') {
+      if (tag === 'INPUT' || tag === 'BUTTON' || tag === 'A') return;
+      if (state.lastRenderedResults.length > 0) {
+        e.preventDefault();
+        activateHighlightedRowFromKeyboard();
       }
     }
   });
@@ -3933,11 +4164,12 @@ function bindEvents() {
   // --- Contexto y Segmented Control ---
   document.getElementById('select-familia').addEventListener('change', (e) => {
     state.familiaActiva = e.target.value;
-    state.resultLimit = 10;
+    state.resultLimit = getBatchStepForCurrentView();
     state.pendingKbReset = true;
     localStorage.setItem(STORAGE_KEYS.FAMILIA_ACTIVA, state.familiaActiva);
     if (state.activeTab === 'conteo') renderTable();
     else renderFilterChips();
+    if (state.isDesktop) e.target.blur();
   });
 
   document.getElementById('filter-chips-bar').addEventListener('click', (e) => {
@@ -3946,10 +4178,13 @@ function bindEvents() {
     const nextFilter = btn.getAttribute('data-filter');
     if (nextFilter === state.activeFilter) return;
     state.activeFilter = nextFilter;
-    state.resultLimit = 10;
+    state.resultLimit = getBatchStepForCurrentView();
     state.pendingKbReset = true;
     if (state.activeTab === 'conteo') renderTable();
     else renderFilterChips();
+    if (state.isDesktop && nextFilter === 'todos') {
+      focusSearchInputOnDesktop(false);
+    }
   });
 
   document.getElementById('btn-tab-conteo').addEventListener('click', () => switchTab('conteo'));
@@ -3986,19 +4221,6 @@ function bindEvents() {
   });
 
   searchInput.addEventListener('keydown', (e) => {
-    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.ctrlKey && !e.altKey && !e.metaKey) {
-      if (state.searchDebounceTimer) {
-        clearTimeout(state.searchDebounceTimer);
-        state.searchDebounceTimer = null;
-        applyParsedSearch(searchInput.value, false);
-      }
-      if (state.activeTab === 'conteo' && state.lastRenderedResults.length > 0) {
-        e.preventDefault();
-        moveSearchKeyboardHighlight(e.key === 'ArrowDown' ? 1 : -1);
-      }
-      return;
-    }
-
     if (e.key === 'Enter') {
       e.preventDefault();
       if (state.searchDebounceTimer || searchInput.value.trim() !== state.searchRaw) {
@@ -4008,19 +4230,7 @@ function bindEvents() {
         }
         applyParsedSearch(searchInput.value, false);
       }
-      const targetIdx = state.activeSearchIndex >= 0
-        ? state.activeSearchIndex
-        : (state.lastRenderedResults.length === 1 ? 0 : -1);
-      if (state.activeTab === 'conteo' && targetIdx >= 0 && state.lastRenderedResults[targetIdx]) {
-        const vp = state.voicePending;
-        pinProduct(state.lastRenderedResults[targetIdx], {
-          ronda: 1,
-          initialQty: vp ? vp.quantity : null,
-          initialFormula: vp ? vp.calculo : '',
-          initialCondicion: vp ? vp.condicion : 'BUENO',
-          audioTexto: vp ? vp.audioTexto : ''
-        });
-      } else if (!state.isDesktop) {
+      if (!activateHighlightedRowFromKeyboard() && !state.isDesktop) {
         searchInput.blur();
       }
     }
@@ -4041,11 +4251,13 @@ function bindEvents() {
     if (!state.isDesktop) searchInput.blur();
   });
 
-  // --- Motor de voz híbrido (Dock principal + Panel/Sheet) ---
-  document.getElementById('btn-voice-fast').addEventListener('click', toggleFastSpeech);
-  document.getElementById('btn-panel-voice').addEventListener('click', toggleFastSpeech);
+  // --- Motor de Voz IA único (Dock principal + Panel/Sheet) ---
   bindIAButtonEvents(document.getElementById('btn-voice-ia'));
   bindIAButtonEvents(document.getElementById('btn-panel-ia'));
+
+  // --- Clic directo para editar / corregir en Historial de tomas (panel y modal respaldo) ---
+  document.getElementById('pinned-log-list').addEventListener('click', handleHistoryRowClick);
+  document.getElementById('modal-log-body').addEventListener('click', handleHistoryRowClick);
 
   // --- Delegación en tabla compacta ---
   document.getElementById('view-conteo').addEventListener('click', (e) => {
@@ -4054,6 +4266,7 @@ function bindEvents() {
 
     const action = actionEl.getAttribute('data-action');
     const code = actionEl.getAttribute('data-code');
+    const rowEl = actionEl.closest('tr[data-row-idx]');
 
     if (action === 'take-photo' && code) {
       e.stopPropagation();
@@ -4072,6 +4285,7 @@ function bindEvents() {
     }
     if (action === 'open-log' && code) {
       e.stopPropagation();
+      if (rowEl) state.activeSearchIndex = Number(rowEl.getAttribute('data-row-idx'));
       const item = state.catalogoMap.get(code);
       if (item) {
         const vp = state.voicePending;
@@ -4103,6 +4317,7 @@ function bindEvents() {
       return;
     }
     if (action === 'select-row' && code) {
+      if (rowEl) state.activeSearchIndex = Number(rowEl.getAttribute('data-row-idx'));
       const item = state.catalogoMap.get(code);
       if (item) {
         const vp = state.voicePending;
@@ -4117,20 +4332,20 @@ function bindEvents() {
       return;
     }
     if (action === 'show-more') {
-      state.resultLimit += 10;
-      renderTable();
+      state.resultLimit += getBatchStepForCurrentView();
+      renderTable({ preserveScroll: true });
       return;
     }
     if (action === 'expand-maestro') {
       state.includeAllMaestro = true;
-      state.resultLimit = 10;
+      state.resultLimit = getBatchStepForCurrentView();
       state.pendingKbReset = true;
       renderTable();
       return;
     }
     if (action === 'collapse-maestro') {
       state.includeAllMaestro = false;
-      state.resultLimit = 10;
+      state.resultLimit = getBatchStepForCurrentView();
       state.pendingKbReset = true;
       renderTable();
       return;
@@ -4141,7 +4356,7 @@ function bindEvents() {
     }
     if (action === 'toggle-recent-box') {
       state.recentCollapsed = !state.recentCollapsed;
-      renderTable();
+      renderTable({ preserveScroll: true });
       return;
     }
     if (action === 'correct-recent') {
@@ -4208,7 +4423,11 @@ function bindEvents() {
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-    const navKeys = ['Backspace', 'Delete', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Tab'];
+    // ArrowUp / ArrowDown se dejan propagar al listener global de PC para navegar filas tipo Excel;
+    // ArrowLeft / ArrowRight quedan libres para mover el cursor dentro de fórmulas (ej. 5*12+4).
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') return;
+
+    const navKeys = ['Backspace', 'Delete', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Tab'];
     if (navKeys.includes(e.key)) return;
 
     if (e.key === '.' || e.key === ',') {

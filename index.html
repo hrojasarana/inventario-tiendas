@@ -23,7 +23,7 @@
       <div class="login-brand">
         <div class="login-logo">IA</div>
         <h1 class="login-title">INVENTARIO FÍSICO IA</h1>
-        <p class="login-subtitle">Ferretería &amp; Estructuras · Voz Híbrida + Colaborativo</p>
+        <p class="login-subtitle">Ferretería &amp; Estructuras · Voz IA + Colaborativo</p>
       </div>
 
       <!-- URL Web App (GAS) -->
@@ -208,7 +208,7 @@
         <div id="view-conteo" class="catalog-scroll"></div>
         <div id="view-reconteo" class="catalog-scroll hidden"></div>
 
-        <!-- BARRA DE BÚSQUEDA (ADMITE "15 fierro 1/2") + VOZ HÍBRIDA -->
+        <!-- BARRA DE BÚSQUEDA (ADMITE "15 fierro 1/2") + VOZ IA -->
         <footer id="bottom-dock" class="search-dock">
           <div class="search-dock-inner">
             <div class="search-bar-row">
@@ -230,21 +230,14 @@
                 </button>
               </div>
               <button type="button" id="btn-text-search" class="btn-search-go">Buscar</button>
-            </div>
-
-            <div class="voice-bar-row no-select">
-              <button type="button" id="btn-voice-fast" class="btn-voice-main">
-                <span id="voice-fast-icon">🎤</span>
-                <span id="voice-fast-label">VOZ RÁPIDA</span>
-              </button>
               <button
                 type="button"
                 id="btn-voice-ia"
-                title="Respaldo IA Gemini para ruido fuerte o frases complejas"
-                class="btn-voice-ia"
+                title="Dictar con Voz IA (16 kbps mono · Gemini)"
+                class="btn-voice-ia no-select"
               >
-                <span id="voice-ia-icon">✨</span>
-                <span id="voice-ia-label">IA</span>
+                <span id="voice-ia-icon">🎙</span>
+                <span id="voice-ia-label">Voz IA</span>
               </button>
             </div>
           </div>
@@ -332,14 +325,13 @@
               <button type="button" id="btn-add-zona" class="btn-add-chip" title="Agregar zona">+</button>
             </div>
 
-            <!-- Acciones de captura: Guardar, Voz, IA y Toggle Teclado 123 / ⌨ -->
+            <!-- Acciones de captura: Guardar, Voz IA y Toggle Teclado 123 / ⌨ -->
             <div class="capture-actions-row no-select">
               <button type="button" id="btn-panel-save" class="btn-capture-save">✓ Guardar</button>
-              <button type="button" id="btn-panel-voice" class="btn-capture-tool" title="Dictar cantidad por voz">
-                <span id="panel-voice-icon">🎤</span>
-                <span id="panel-voice-label">Voz</span>
+              <button type="button" id="btn-panel-ia" class="btn-capture-tool btn-capture-ia" title="Dictar cantidad con Voz IA">
+                <span id="panel-ia-icon">🎙</span>
+                <span id="panel-ia-label">Voz IA</span>
               </button>
-              <button type="button" id="btn-panel-ia" class="btn-capture-tool" title="Dictar cantidad con IA Gemini">✨ IA</button>
               <button type="button" id="btn-toggle-keypad" class="btn-capture-tool" title="Mostrar u ocultar teclado numérico 123">123</button>
             </div>
 
@@ -374,8 +366,9 @@
           <section id="pinned-history-section" class="history-section">
             <div class="history-header">
               <span class="history-title">Historial de tomas</span>
-              <span id="pinned-log-summary" class="history-summary">Sin tomas</span>
+              <span id="pinned-log-summary" class="history-summary">0 tomas</span>
             </div>
+            <div id="pinned-log-totalizer" class="history-totalizer hidden"></div>
             <div id="pinned-log-list" class="history-list">
               <div class="history-empty">Consultando historial...</div>
             </div>
@@ -420,6 +413,7 @@
         </div>
         <button type="button" data-close-modal="modal-log-producto" class="btn-close-panel">×</button>
       </div>
+      <div id="modal-log-totalizer" class="history-totalizer hidden"></div>
       <div id="modal-log-body" class="history-list"></div>
       <div class="modal-actions">
         <button type="button" data-close-modal="modal-log-producto" class="btn-modal-secondary">Cerrar</button>
@@ -570,6 +564,7 @@
         <button type="button" data-close-modal="modal-corregir" class="btn-close-panel">×</button>
       </div>
       <div id="modal-corregir-summary" class="info-card-subtle"></div>
+      <p id="modal-corregir-error" class="alert-box alert-error hidden"></p>
       <p class="field-hint">
         El registro anterior quedará auditado como <strong>ANULADO</strong> en la hoja y se abrirá el producto con la cantidad precargada para ingresar el valor correcto.
       </p>
