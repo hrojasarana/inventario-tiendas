@@ -854,10 +854,26 @@ button:disabled {
   background: rgba(239, 246, 255, 0.65);
 }
 
+/* Keyboard navigation highlight (distinct from opened/pinned row) */
+.erp-row.is-kb-active {
+  background: rgba(37, 99, 235, 0.065);
+  box-shadow: inset 2px 0 0 rgba(37, 99, 235, 0.55), inset 0 0 0 1px rgba(37, 99, 235, 0.2);
+}
+
+[data-store-theme="t4"] .erp-row.is-kb-active,
+[data-store-theme="sup"][data-almacen="TIENDA_4_PERFILES"] .erp-row.is-kb-active {
+  background: rgba(217, 119, 6, 0.075);
+  box-shadow: inset 2px 0 0 rgba(217, 119, 6, 0.6), inset 0 0 0 1px rgba(217, 119, 6, 0.22);
+}
+
 /* Selected product highlight: soft tinted fill + 3px left accent bar (no thick frames) */
 .erp-row.row-selected {
   background: var(--row-selected-bg) !important;
   box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.erp-row.row-selected.is-kb-active {
+  box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1px rgba(15, 23, 42, 0.16);
 }
 
 .erp-table td {
@@ -1934,6 +1950,124 @@ button:disabled {
 
 .btn-modal-accent {
   background: var(--accent);
+}
+
+.btn-modal-danger {
+  background: var(--danger);
+}
+
+/* Compact "Últimos 3 inventariados" box at foot of catalog column */
+.recent-box {
+  background: var(--bg-surface);
+  border-radius: var(--radius-card);
+  border: 1px solid var(--divider);
+  box-shadow: var(--shadow-xs);
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.recent-box-header {
+  width: 100%;
+  padding: 7px 11px;
+  background: rgba(241, 245, 249, 0.55);
+  border-bottom: 1px solid var(--divider);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+}
+
+.recent-box.is-collapsed .recent-box-header {
+  border-bottom: none;
+}
+
+.recent-box-title {
+  font-size: 10.5px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.recent-box-chevron {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.recent-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.recent-row {
+  padding: 6px 11px;
+  border-bottom: 1px solid var(--divider);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.recent-row:last-child {
+  border-bottom: none;
+}
+
+.recent-row:hover {
+  background: rgba(15, 23, 42, 0.02);
+}
+
+.recent-row:active {
+  background: rgba(15, 23, 42, 0.045);
+}
+
+.recent-row--pending {
+  background: rgba(254, 243, 199, 0.42);
+}
+
+.recent-row--error {
+  background: rgba(254, 226, 226, 0.52);
+}
+
+.recent-row-main {
+  min-width: 0;
+  flex: 1;
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--text-secondary);
+}
+
+.recent-qty {
+  font-weight: 800;
+  color: var(--ok);
+  font-variant-numeric: tabular-nums;
+}
+
+.recent-qty--pending {
+  color: var(--warn-text);
+}
+
+.recent-btn-corregir {
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--accent-text);
+  font-size: 10.5px;
+  font-weight: 750;
+  transition: background-color 0.12s ease;
+}
+
+.recent-btn-corregir:hover {
+  background: var(--accent-soft);
+}
+
+.recent-btn-corregir:active {
+  transform: scale(0.98);
 }
 
 .modal-grid-2 {

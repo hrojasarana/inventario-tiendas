@@ -560,6 +560,26 @@
     </div>
   </div>
 
+  <!-- ===================================================================== -->
+  <!-- MODAL 7: CONFIRMACIÓN BREVE PARA CORREGIR TOMA (anular_conteo)        -->
+  <!-- ===================================================================== -->
+  <div id="modal-corregir" class="modal-overlay hidden">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 class="modal-title">Corregir toma registrada</h2>
+        <button type="button" data-close-modal="modal-corregir" class="btn-close-panel">×</button>
+      </div>
+      <div id="modal-corregir-summary" class="info-card-subtle"></div>
+      <p class="field-hint">
+        El registro anterior quedará auditado como <strong>ANULADO</strong> en la hoja y se abrirá el producto con la cantidad precargada para ingresar el valor correcto.
+      </p>
+      <div class="modal-actions">
+        <button type="button" data-close-modal="modal-corregir" class="btn-modal-secondary">Cancelar</button>
+        <button type="button" id="btn-confirm-corregir" class="btn-modal-primary btn-modal-danger">Anular y corregir</button>
+      </div>
+    </div>
+  </div>
+
   <script src="./app.js"></script>
 </body>
 </html>
