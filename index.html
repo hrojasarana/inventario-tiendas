@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=20">
+  <link rel="stylesheet" href="./styles.css?v=21">
 </head>
 
 <body>
@@ -148,6 +148,11 @@
               <span class="filter-chip-text truncate">Ya contados (0)</span>
               <kbd class="kbd-hint">F9</kbd>
             </button>
+          </div>
+          <div id="desk-view-switch" class="desk-view-switch no-select" role="group" aria-label="Vista del catálogo">
+            <button type="button" data-view-mode="list" class="desk-view-btn is-active" title="Vista lista">☰ Lista</button>
+            <button type="button" data-view-mode="grid2" class="desk-view-btn" title="Cuadrícula de 2 columnas">▦ 2</button>
+            <button type="button" data-view-mode="grid3" class="desk-view-btn" title="Cuadrícula de 3 columnas">▦ 3</button>
           </div>
           <button type="button" id="btn-queue-pill" title="Conteos guardados en cola local pendientes de confirmar"
             class="queue-inline-badge tabular-nums hidden">
@@ -894,7 +899,7 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20"></script>
+  <script src="./app.js?v=21"></script>
 </body>
 
 </html>

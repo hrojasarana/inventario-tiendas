@@ -47,7 +47,8 @@ const STORAGE_KEYS = {
   FAMILIA_ACTIVA: 'inv_ia_familia_activa',
   DEVICE_ID: 'inv_ia_device_id',
   DEVICE_ALIAS: 'inv_ia_device_alias',
-  TX_QUEUE: 'inv_ia_tx_queue'
+  TX_QUEUE: 'inv_ia_tx_queue',
+  CATALOG_VIEW_MODE: 'inv_ia_catalog_view_mode'
 };
 
 const IDB_CONFIG = {
@@ -78,17 +79,18 @@ const state = {
   acumuladoMap: {},
   // Últimas 5 tomas activas del bloque/almacén devueltas por resumen_bloque
   ultimosBloque: [],
-  actoresBloque: { usuarios: [], dispositivos: [] },
   recentCollapsed: false,
+  recentOnlyThisDevice: true, // ON por defecto en "AYUDA · ÚLTIMOS 3 INVENTARIADOS"
 
   zonas: [...CONFIG.DEFAULT_ZONAS],
   zonaActiva: CONFIG.DEFAULT_ZONAS[0],
   familiaActiva: 'TODAS',
   activeTab: 'conteo', // 'conteo' | 'reconteo'
   activeFilter: 'todos', // 'todos' | 'pendientes' | 'contados'
+  catalogViewMode: 'list', // 'list' | 'grid2' | 'grid3' (solo escritorio >= 900px)
   filterOnlyCrit: false, // filtro rápido "⚠ X revisar" en Ya contados (solo si ver_stock === true)
   filterOnlyNoPrice: false, // chip rápido "S/ ? X sin precio" en Ya contados
-  filterCountedActor: '', // '' | 'USER:<usuario>' | 'DEV:<device_id>'
+  filterOnlyThisDevice: false, // chip toggle "Solo este equipo (N)" en Ya contados (default OFF = Todo el almacén)
 
   // Estado de búsqueda y navegación por teclado en tabla principal
   searchRaw: '',
@@ -1324,234 +1326,69 @@ function formatCurrencyPv(val) {
   return (rounded < 0 ? '-S/ ' : 'S/ ') + parts.join('.');
 }
 
-function normalizeActoresBloque(rawActores) {
-  const out = { usuarios: [], dispositivos: [] };
-  if (!rawActores || typeof rawActores !== 'object') return out;
-  if (Array.isArray(rawActores.usuarios)) {
-    out.usuarios = rawActores.usuarios
-      .filter((u) => u && String(u.nombre || '').trim())
-      .map((u) => ({
-        nombre: String(u.nombre).trim(),
-        productos: Math.max(0, Number(u.productos) || 0),
-        tomas: Math.max(0, Number(u.tomas) || 0),
-        unidades: roundNum(Number(u.unidades) || 0, 4)
-      }));
-  }
-  if (Array.isArray(rawActores.dispositivos)) {
-    out.dispositivos = rawActores.dispositivos
-      .filter((d) => d && String(d.id || '').trim())
-      .map((d) => ({
-        id: String(d.id).trim(),
-        alias: String(d.alias || d.id).trim(),
-        productos: Math.max(0, Number(d.productos) || 0),
-        tomas: Math.max(0, Number(d.tomas) || 0),
-        unidades: roundNum(Number(d.unidades) || 0, 4)
-      }));
-  }
-  return out;
-}
-
-function deriveActoresFromAccumulado(acumMap) {
-  const users = {};
-  const devs = {};
-  if (!acumMap || typeof acumMap !== 'object') return { usuarios: [], dispositivos: [] };
-  Object.keys(acumMap).forEach((cod) => {
-    const e = acumMap[cod];
-    if (!e || typeof e !== 'object') return;
-    if (e.usr && typeof e.usr === 'object') {
-      Object.keys(e.usr).forEach((u) => {
-        const qty = Number(e.usr[u]) || 0;
-        if (!u) return;
-        if (!users[u]) users[u] = { nombre: u, productos: 0, tomas: 0, unidades: 0 };
-        users[u].productos += 1;
-        users[u].tomas += 1;
-        users[u].unidades = roundNum(users[u].unidades + qty, 4);
-      });
-    }
-    if (e.dev && typeof e.dev === 'object') {
-      Object.keys(e.dev).forEach((d) => {
-        const qty = Number(e.dev[d]) || 0;
-        if (!d) return;
-        if (!devs[d]) devs[d] = { id: d, alias: d, productos: 0, tomas: 0, unidades: 0 };
-        devs[d].productos += 1;
-        devs[d].tomas += 1;
-        devs[d].unidades = roundNum(devs[d].unidades + qty, 4);
-      });
-    }
-  });
-  return {
-    usuarios: Object.values(users).sort((a, b) => (b.productos - a.productos) || a.nombre.localeCompare(b.nombre)),
-    dispositivos: Object.values(devs).sort((a, b) => (b.productos - a.productos) || a.alias.localeCompare(b.alias))
-  };
-}
-
-function parseCountedActorFilter(filterVal) {
-  const raw = String(filterVal || '').trim();
-  if (!raw) return null;
-  if (raw.startsWith('USER:')) {
-    const val = raw.slice(5).trim();
-    return val ? { type: 'USER', key: val, norm: val.toLowerCase() } : null;
-  }
-  if (raw.startsWith('DEV:')) {
-    const val = raw.slice(4).trim();
-    return val ? { type: 'DEV', key: val, norm: val.toLowerCase() } : null;
-  }
-  return null;
+/**
+ * Comparación estricta de device_id contra el equipo actual.
+ * Nunca iguala undefined === undefined ni cadenas vacías.
+ */
+function doesDeviceIdMatchMine(rawDevId, myDevId) {
+  const myNorm = String(myDevId === undefined || myDevId === null ? '' : myDevId).trim().toLowerCase();
+  const entryNorm = String(rawDevId === undefined || rawDevId === null ? '' : rawDevId).trim().toLowerCase();
+  if (!myNorm || !entryNorm) return false;
+  return entryNorm === myNorm;
 }
 
 /**
- * Calcula el aporte de un usuario o dispositivo específico a un producto (incluyendo inv_ia_tx_queue)
- * y determina si fue contado por 2 o más actores (isPartial = true) para evitar falsos DIF. negativos.
+ * Calcula el aporte ACTIVO de este equipo a un producto (servidor + inv_ia_tx_queue)
+ * y determina si otro equipo/operador también contó ese SKU (isPartial = true)
+ * para mostrar "Este equipo: X" conservando CONT. total, SIST. y DIF. reales.
  */
-function getActorContributionForCode(cod, parsedActor, pendingByCode) {
+function getThisDeviceContributionForCode(cod, pendingByCode, myDevId) {
   const serverEntry = state.acumuladoMap[cod] || null;
   const pend = pendingByCode ? (pendingByCode[cod] || null) : null;
   const totalConfirmed = serverEntry ? (Number(serverEntry.t) || 0) : 0;
   const totalPending = pend ? (Number(pend.t) || 0) : 0;
   const totalAlmacen = roundNum(totalConfirmed + totalPending, 4);
 
-  if (!parsedActor) {
-    return { active: false, hasContribution: totalAlmacen > 0 || Boolean(serverEntry), qty: totalAlmacen, isMine: false, isPartial: false, totalAlmacen, actorCount: 0, hasLocalMatch: Boolean(pend) };
-  }
-
-  const myUserNorm = String((state.session && state.session.usuario) || '').trim().toLowerCase();
-  const myDevNorm = String(state.deviceId || '').trim().toLowerCase();
-  const isMine = parsedActor.type === 'USER'
-    ? (Boolean(myUserNorm) && parsedActor.norm === myUserNorm)
-    : (Boolean(myDevNorm) && parsedActor.norm === myDevNorm);
-
   let matchedQty = 0;
   let hasServerMatch = false;
   let hasLocalMatch = false;
-  const actorSet = new Set();
+  const devSet = new Set();
 
-  if (parsedActor.type === 'USER') {
-    if (serverEntry && serverEntry.usr && typeof serverEntry.usr === 'object') {
-      Object.keys(serverEntry.usr).forEach((u) => {
-        const uNorm = String(u || '').trim().toLowerCase();
-        if (!uNorm) return;
-        actorSet.add(uNorm);
-        if (uNorm === parsedActor.norm) {
-          matchedQty = roundNum(matchedQty + (Number(serverEntry.usr[u]) || 0), 4);
-          hasServerMatch = true;
-        }
-      });
-    } else if (serverEntry && serverEntry.u) {
-      const uNorm = String(serverEntry.u || '').trim().toLowerCase();
-      if (uNorm) {
-        actorSet.add(uNorm);
-        if (Number(serverEntry.n) === 1 && uNorm === parsedActor.norm) {
-          matchedQty = roundNum(matchedQty + totalConfirmed, 4);
-          hasServerMatch = true;
-        }
+  if (serverEntry && serverEntry.dev && typeof serverEntry.dev === 'object') {
+    Object.keys(serverEntry.dev).forEach((d) => {
+      const dNorm = String(d || '').trim().toLowerCase();
+      if (!dNorm) return;
+      devSet.add(dNorm);
+      if (doesDeviceIdMatchMine(dNorm, myDevId)) {
+        matchedQty = roundNum(matchedQty + (Number(serverEntry.dev[d]) || 0), 4);
+        hasServerMatch = true;
       }
-    }
-    if (pend && Array.isArray(pend.items)) {
-      pend.items.forEach((tx) => {
-        const txUser = String(tx.usuario || (state.session && state.session.usuario) || '').trim().toLowerCase();
-        if (!txUser) return;
-        actorSet.add(txUser);
-        if (txUser === parsedActor.norm) {
-          matchedQty = roundNum(matchedQty + (Number(tx.cantidad) || 0), 4);
-          hasLocalMatch = true;
-        }
-      });
-    }
-  } else {
-    if (serverEntry && serverEntry.dev && typeof serverEntry.dev === 'object') {
-      Object.keys(serverEntry.dev).forEach((d) => {
-        const dNorm = String(d || '').trim().toLowerCase();
-        if (!dNorm) return;
-        actorSet.add(dNorm);
-        if (dNorm === parsedActor.norm) {
-          matchedQty = roundNum(matchedQty + (Number(serverEntry.dev[d]) || 0), 4);
-          hasServerMatch = true;
-        }
-      });
-    }
-    if (pend && Array.isArray(pend.items)) {
-      pend.items.forEach((tx) => {
-        const txDev = String(tx.device_id || state.deviceId || '').trim().toLowerCase();
-        if (!txDev) return;
-        actorSet.add(txDev);
-        if (txDev === parsedActor.norm) {
-          matchedQty = roundNum(matchedQty + (Number(tx.cantidad) || 0), 4);
-          hasLocalMatch = true;
-        }
-      });
-    }
+    });
+  }
+  if (pend && Array.isArray(pend.items)) {
+    pend.items.forEach((tx) => {
+      const txDev = tx ? tx.device_id : '';
+      const txNorm = String(txDev === undefined || txDev === null ? '' : txDev).trim().toLowerCase();
+      if (!txNorm) return;
+      devSet.add(txNorm);
+      if (doesDeviceIdMatchMine(txNorm, myDevId)) {
+        matchedQty = roundNum(matchedQty + (Number(tx.cantidad) || 0), 4);
+        hasLocalMatch = true;
+      }
+    });
   }
 
   const hasContribution = hasServerMatch || hasLocalMatch;
-  const actorCount = actorSet.size;
-  const isPartial = hasContribution && (actorCount >= 2 || totalAlmacen > matchedQty + 0.0001);
+  const isPartial = hasContribution && (devSet.size >= 2 || totalAlmacen > matchedQty + 0.0001);
 
   return {
-    active: true,
     hasContribution,
     qty: roundNum(matchedQty, 4),
-    isMine,
     isPartial,
     totalAlmacen,
-    actorCount,
+    deviceCount: devSet.size,
     hasLocalMatch
   };
-}
-
-function buildCountedActorSelectHtml(actorSummary, parsedActor) {
-  const myUser = String((state.session && state.session.usuario) || '').trim();
-  const myUserNorm = myUser.toLowerCase();
-  const myDevId = String(state.deviceId || '').trim();
-  const myDevNorm = myDevId.toLowerCase();
-  const myDevAlias = String(state.deviceAlias || state.deviceId || 'Equipo').trim();
-  const currentVal = String(state.filterCountedActor || '');
-
-  const actoresSrc = (state.actoresBloque && (state.actoresBloque.usuarios.length > 0 || state.actoresBloque.dispositivos.length > 0))
-    ? state.actoresBloque
-    : deriveActoresFromAccumulado(state.acumuladoMap);
-
-  const otherUsers = (actoresSrc.usuarios || []).filter((u) => u.nombre.toLowerCase() !== myUserNorm);
-  const allDevs = actoresSrc.dispositivos || [];
-
-  const opt = (val, label) => `<option value="${escapeHtml(val)}"${currentVal === val ? ' selected' : ''}>${escapeHtml(label)}</option>`;
-
-  let optionsHtml = opt('', 'Todo el almacén');
-  if (myUser) {
-    optionsHtml += opt(`USER:${myUser}`, `Solo lo mío (${myUser})`);
-  }
-  if (myDevId) {
-    optionsHtml += opt(`DEV:${myDevId}`, `Solo este equipo (${myDevAlias})`);
-  }
-
-  if (otherUsers.length > 0) {
-    optionsHtml += '<optgroup label="Otros usuarios">';
-    otherUsers.forEach((u) => {
-      optionsHtml += opt(`USER:${u.nombre}`, `${u.nombre} · ${u.productos} prod.`);
-    });
-    optionsHtml += '</optgroup>';
-  }
-
-  if (allDevs.length > 0) {
-    optionsHtml += '<optgroup label="Dispositivos del bloque">';
-    allDevs.forEach((d) => {
-      const isThis = myDevNorm && d.id.toLowerCase() === myDevNorm;
-      const devLabel = d.alias && d.alias !== d.id ? d.alias : d.id;
-      optionsHtml += opt(`DEV:${d.id}`, `${devLabel}${isThis ? ' (este)' : ''} · ${d.productos} prod.`);
-    });
-    optionsHtml += '</optgroup>';
-  }
-
-  const summaryHtml = (parsedActor && actorSummary)
-    ? `<span class="counted-actor-summary">${actorSummary.productos} prod. · ${escapeHtml(formatQty(actorSummary.unidades))} und. aportadas</span>`
-    : '';
-
-  return `
-    <div class="counted-actor-bar">
-      <select id="filter-counted-actor" class="counted-actor-select" aria-label="Filtrar Ya contados por usuario o dispositivo">
-        ${optionsHtml}
-      </select>
-      ${summaryHtml}
-    </div>`;
 }
 
 /**
@@ -1566,8 +1403,9 @@ function queryCatalogView() {
   const query = state.searchQuery.trim();
   const exactCode = state.searchExactCode;
   const verStock = Boolean(state.session && state.session.ver_stock === true);
-  const parsedActor = filterMode === 'contados' ? parseCountedActorFilter(state.filterCountedActor) : null;
   const pendingMapForCounted = filterMode === 'contados' ? getPendingByCode() : null;
+  const myDevId = String(state.deviceId || '').trim();
+  const onlyThisDevActive = Boolean(filterMode === 'contados' && state.filterOnlyThisDevice);
   const onlyCritActive = Boolean(verStock && filterMode === 'contados' && state.filterOnlyCrit);
   const onlyNoPriceActive = Boolean(filterMode === 'contados' && state.filterOnlyNoPrice);
 
@@ -1575,8 +1413,7 @@ function queryCatalogView() {
   let contados = 0;
   let critCount = 0;
   let noPriceCount = 0;
-  let actorProductos = 0;
-  let actorUnidades = 0;
+  let thisDeviceCount = 0;
 
   const priorityItem = exactCode ? findCatalogItemByCode(exactCode, true) : null;
   const hasSearch = Boolean(query || priorityItem);
@@ -1604,13 +1441,16 @@ function queryCatalogView() {
 
     // 1. Contadores del segmented control (solo confirmados por servidor)
     let isCritConfirmed = false;
-    let actorContrib = null;
-    if (filterMode === 'contados' && parsedActor) {
-      actorContrib = getActorContributionForCode(it.c, parsedActor, pendingMapForCounted);
+    let thisDevContrib = null;
+    if (filterMode === 'contados') {
+      thisDevContrib = getThisDeviceContributionForCode(it.c, pendingMapForCounted, myDevId);
     }
 
     if (inLevel && inFam) {
       todos++;
+      if (filterMode === 'contados' && thisDevContrib && thisDevContrib.hasContribution) {
+        thisDeviceCount++;
+      }
       if (hasConfirmed) {
         contados++;
         if (filterMode === 'contados') {
@@ -1628,15 +1468,10 @@ function queryCatalogView() {
 
     if (isTodosWaitingSearch) continue;
 
-    // 2. Filtro rápido Todos / Pendientes / Ya contados (+ filtro usuario/equipo + chips críticos / sin precio)
+    // 2. Filtro rápido Todos / Pendientes / Ya contados (+ chip Solo este equipo / críticos / sin precio)
     if (filterMode === 'contados') {
-      if (parsedActor) {
-        // Incluye confirmados donde aportó este actor Y tomas locales pendientes coincidentes en inv_ia_tx_queue
-        if (!actorContrib || !actorContrib.hasContribution) continue;
-        if (inLevel && inFam) {
-          actorProductos++;
-          actorUnidades = roundNum(actorUnidades + actorContrib.qty, 4);
-        }
+      if (onlyThisDevActive) {
+        if (!thisDevContrib || !thisDevContrib.hasContribution) continue;
       } else if (!hasConfirmed) {
         continue;
       }
@@ -1686,8 +1521,6 @@ function queryCatalogView() {
   };
   state.lastFilterCounts = counts;
 
-  const actorSummary = parsedActor ? { productos: actorProductos, unidades: roundNum(actorUnidades, 4) } : null;
-
   if (isTodosWaitingSearch) {
     return {
       results: [],
@@ -1698,8 +1531,7 @@ function queryCatalogView() {
       isWaitingSearch: true,
       critCount: 0,
       noPriceCount: 0,
-      actorSummary: null,
-      parsedActor: null,
+      thisDeviceCount: 0,
       counts
     };
   }
@@ -1723,8 +1555,7 @@ function queryCatalogView() {
       isWaitingSearch: false,
       critCount,
       noPriceCount,
-      actorSummary,
-      parsedActor,
+      thisDeviceCount,
       counts
     };
   }
@@ -1763,8 +1594,7 @@ function queryCatalogView() {
     isWaitingSearch: false,
     critCount,
     noPriceCount,
-    actorSummary,
-    parsedActor,
+    thisDeviceCount,
     counts
   };
 }
@@ -2222,21 +2052,8 @@ async function persistAcumuladoCache() {
     id_bloque: state.session.bloque_activo ? state.session.bloque_activo.id_bloque : '',
     acumulado_map: state.acumuladoMap,
     ultimos: state.ultimosBloque,
-    actores: state.actoresBloque,
     updatedAt: Date.now()
   });
-}
-
-function resolveCachedActores(cachedAcum, sessionObj) {
-  if (
-    cachedAcum &&
-    cachedAcum.actores &&
-    typeof cachedAcum.actores === 'object' &&
-    (!sessionObj || !cachedAcum.almacen || cachedAcum.almacen === sessionObj.almacen)
-  ) {
-    return normalizeActoresBloque(cachedAcum.actores);
-  }
-  return { usuarios: [], dispositivos: [] };
 }
 
 function resolveCachedAcumuladoMap(cachedAcum, cachedCatalog, sessionObj) {
@@ -2783,11 +2600,7 @@ async function fetchResumenBloque(silent = true) {
     const res = await callGasApi('resumen_bloque', { id_bloque: idBloque });
     if (res && res.resumen && typeof res.resumen === 'object') {
       state.acumuladoMap = normalizeServerMap(res.resumen);
-      if (res.actores && typeof res.actores === 'object') {
-        state.actoresBloque = normalizeActoresBloque(res.actores);
-      } else {
-        state.actoresBloque = deriveActoresFromAccumulado(state.acumuladoMap);
-      }
+      // res.actores se ignora intencionalmente (selector retirado en v21; se usa res.resumen[cod].dev)
       if (Array.isArray(res.ultimos)) {
         state.ultimosBloque = res.ultimos;
       }
@@ -3494,7 +3307,6 @@ async function authenticateWithPin(pin, almacenOpcional = null) {
     state.familias = Array.isArray(data.familias) ? data.familias : [];
     state.colaReconteo = Array.isArray(data.cola_reconteo) ? data.cola_reconteo : [];
     state.acumuladoMap = normalizeServerMap(data.acumulado_tienda || {});
-    state.actoresBloque = deriveActoresFromAccumulado(state.acumuladoMap);
     state.ultimosBloque = [];
     state.logCache.clear();
     state.logRequestSeq++;
@@ -3519,7 +3331,6 @@ async function authenticateWithPin(pin, almacenOpcional = null) {
         state.familias = cachedCatalog.familias || [];
         state.colaReconteo = cachedCatalog.cola_reconteo || [];
         state.acumuladoMap = resolveCachedAcumuladoMap(cachedAcum, cachedCatalog, cachedSession);
-        state.actoresBloque = resolveCachedActores(cachedAcum, cachedSession);
         state.ultimosBloque = resolveCachedUltimos(cachedAcum, cachedSession);
         indexCatalog(cachedCatalog.catalogo || []);
         enterMainApp();
@@ -3534,6 +3345,15 @@ async function authenticateWithPin(pin, almacenOpcional = null) {
   }
 }
 
+function updateCatalogViewToggleDOM() {
+  const wrap = document.getElementById('desk-view-switch');
+  if (!wrap) return;
+  const mode = state.catalogViewMode || 'list';
+  wrap.querySelectorAll('[data-view-mode]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.getAttribute('data-view-mode') === mode);
+  });
+}
+
 function enterMainApp() {
   document.getElementById('login-screen').classList.add('hidden');
   document.getElementById('app-shell').classList.remove('hidden');
@@ -3542,6 +3362,7 @@ function enterMainApp() {
   renderFamiliasSelect();
   renderReconteoTabBadge();
   renderZonasChips();
+  updateCatalogViewToggleDOM();
   updateSyncStatusUI();
   updateVoiceButtonsUI();
   switchTab('conteo');
@@ -3662,8 +3483,8 @@ function setActiveCatalogFilter(nextFilter, options = {}) {
       if (state.lastRenderedResults.length > 0) {
         state.activeSearchIndex = 0;
         if (container) {
-          container.querySelectorAll('tr.erp-row.is-kb-active').forEach((tr) => tr.classList.remove('is-kb-active'));
-          const firstRow = container.querySelector('tr.erp-row[data-row-idx="0"]');
+          container.querySelectorAll('[data-row-idx].is-kb-active').forEach((el) => el.classList.remove('is-kb-active'));
+          const firstRow = container.querySelector('[data-row-idx="0"]');
           if (firstRow) {
             firstRow.classList.add('is-kb-active');
             firstRow.scrollIntoView({ block: 'nearest' });
@@ -3735,11 +3556,13 @@ function formatStockSistema(item, isSupervisor) {
 
 /**
  * Combina pendientes locales de inv_ia_tx_queue (arriba con ⏳) + resumen_bloque.ultimos,
- * deduplicados por client_tx_id / uuid, devolviendo los N más recientes.
+ * deduplicados por client_tx_id / uuid, ordenados descendente por fecha/hora y opcionalmente
+ * filtrados estrictamente por device_id (nunca iguala undefined === undefined).
  */
-function getRecentInventoriedItems(limit = 3) {
+function getRecentInventoriedItems(limit = 3, onlyThisDevice = false) {
   const combined = [];
   const seenKeys = new Set();
+  const myDevId = String(state.deviceId || '').trim();
 
   const registerKeys = (item) => {
     const txId = String(item.client_tx_id || '').trim();
@@ -3755,12 +3578,16 @@ function getRecentInventoriedItems(limit = 3) {
   for (let i = state.txQueue.length - 1; i >= 0; i--) {
     const tx = state.txQueue[i];
     if (!tx || !tx.codigo) continue;
+    const txDevId = String(tx.device_id === undefined || tx.device_id === null ? '' : tx.device_id).trim();
+    if (onlyThisDevice && !doesDeviceIdMatchMine(txDevId, myDevId)) continue;
     if (!registerKeys(tx)) continue;
     combined.push({
       _key: String(tx.client_tx_id || tx.uuid || ('local_' + i)).trim(),
       _isPendingLocal: true,
       _hasError: Boolean(tx.lastError),
       _lastError: tx.lastError || '',
+      _sortMs: parsePeruTimestampMs(tx.fecha_hora || '') || 0,
+      _seq: 1000000 + i,
       uuid: String(tx.uuid || tx.client_tx_id || '').trim(),
       client_tx_id: String(tx.client_tx_id || tx.uuid || '').trim(),
       fecha_hora: tx.fecha_hora || '',
@@ -3772,10 +3599,10 @@ function getRecentInventoriedItems(limit = 3) {
       zona: tx.zona || tx.ubicacion || '',
       nota: tx.nota || '',
       usuario: tx.usuario || (state.session ? state.session.usuario : ''),
+      device_id: txDevId,
       device_alias: tx.device_alias || state.deviceAlias || '',
       audio_texto: tx.audio_texto || ''
     });
-    if (combined.length >= limit) return combined;
   }
 
   // 2. Últimos confirmados en el Sheet (resumen_bloque.ultimos)
@@ -3783,12 +3610,16 @@ function getRecentInventoriedItems(limit = 3) {
   for (let j = 0; j < serverList.length; j++) {
     const u = serverList[j];
     if (!u || !u.codigo) continue;
+    const uDevId = String(u.device_id === undefined || u.device_id === null ? '' : u.device_id).trim();
+    if (onlyThisDevice && !doesDeviceIdMatchMine(uDevId, myDevId)) continue;
     if (!registerKeys(u)) continue;
     combined.push({
       _key: String(u.client_tx_id || u.uuid || ('srv_' + j)).trim(),
       _isPendingLocal: false,
       _hasError: false,
       _lastError: '',
+      _sortMs: parsePeruTimestampMs(u.fecha_hora || '') || 0,
+      _seq: serverList.length - j,
       uuid: String(u.uuid || '').trim(),
       client_tx_id: String(u.client_tx_id || '').trim(),
       fecha_hora: u.fecha_hora || '',
@@ -3800,13 +3631,19 @@ function getRecentInventoriedItems(limit = 3) {
       zona: u.zona || '',
       nota: u.nota || '',
       usuario: u.usuario || '',
+      device_id: uDevId,
       device_alias: u.device_alias || '',
       audio_texto: ''
     });
-    if (combined.length >= limit) break;
   }
 
-  return combined;
+  combined.sort((a, b) => {
+    if (b._sortMs !== a._sortMs) return b._sortMs - a._sortMs;
+    if (a._isPendingLocal !== b._isPendingLocal) return a._isPendingLocal ? -1 : 1;
+    return b._seq - a._seq;
+  });
+
+  return combined.slice(0, limit);
 }
 
 function canUserCorrectRecent(entry) {
@@ -3826,20 +3663,27 @@ function shortenDesc(desc, maxLen = 30) {
 }
 
 function buildRecentInventoriedHtml() {
-  const recent = getRecentInventoriedItems(3);
+  const onlyThisDev = Boolean(state.recentOnlyThisDevice);
+  const recent = getRecentInventoriedItems(3, onlyThisDev);
   const collapsedCls = state.recentCollapsed ? ' is-collapsed' : '';
   const chev = state.recentCollapsed ? '▸' : '▾';
 
   let html = `
     <section class="recent-box${collapsedCls}" aria-label="Ayuda: Últimos 3 inventariados">
-      <button type="button" data-action="toggle-recent-box" class="recent-box-header no-select">
+      <div class="recent-box-header no-select" data-action="toggle-recent-box" role="button" tabindex="0" aria-expanded="${!state.recentCollapsed}">
         <span class="recent-box-title"><span class="recent-help-badge">AYUDA</span><span class="recent-title-dot" aria-hidden="true">·</span><span>ÚLTIMOS 3 INVENTARIADOS</span></span>
-        <span class="recent-box-chevron">${chev}</span>
-      </button>`;
+        <div class="recent-header-right">
+          <button type="button" data-action="toggle-recent-this-device" class="recent-dev-chip${onlyThisDev ? ' is-active' : ''}" aria-pressed="${onlyThisDev}" title="${onlyThisDev ? 'Mostrando solo tomas de este equipo (toca para ver todo el almacén)' : 'Mostrando tomas de todo el almacén (toca para ver solo este equipo)'}">Solo este equipo</button>
+          <span class="recent-box-chevron" aria-hidden="true">${chev}</span>
+        </div>
+      </div>`;
 
   if (!state.recentCollapsed) {
     if (recent.length === 0) {
-      html += '<div class="recent-empty">Aún sin conteos recientes en este bloque.</div>';
+      const emptyMsg = onlyThisDev
+        ? 'Sin tomas recientes en este equipo (desactiva el chip para ver todo)'
+        : 'Aún sin conteos recientes en este bloque.';
+      html += `<div class="recent-empty">${escapeHtml(emptyMsg)}</div>`;
     } else {
       html += '<div class="recent-list">';
       recent.forEach((entry) => {
@@ -3959,10 +3803,10 @@ function navigateTableByKeyboard(delta) {
   state.activeSearchIndex = nextIdx;
   const container = document.getElementById('view-conteo');
   if (container) {
-    container.querySelectorAll('tr.erp-row.is-kb-active, tr.erp-row.row-selected').forEach((tr) => {
-      tr.classList.remove('is-kb-active', 'row-selected');
+    container.querySelectorAll('[data-row-idx].is-kb-active, [data-row-idx].row-selected').forEach((el) => {
+      el.classList.remove('is-kb-active', 'row-selected');
     });
-    const targetRow = container.querySelector(`tr.erp-row[data-row-idx="${nextIdx}"]`);
+    const targetRow = container.querySelector(`[data-row-idx="${nextIdx}"]`);
     if (targetRow) {
       targetRow.classList.add('is-kb-active', 'row-selected');
       targetRow.scrollIntoView({ block: 'nearest' });
@@ -4070,10 +3914,10 @@ function activateHighlightedRowFromKeyboard() {
     }
     const container = document.getElementById('view-conteo');
     if (container) {
-      container.querySelectorAll('tr.erp-row.is-kb-active, tr.erp-row.row-selected').forEach((tr) => {
-        tr.classList.remove('is-kb-active', 'row-selected');
+      container.querySelectorAll('[data-row-idx].is-kb-active, [data-row-idx].row-selected').forEach((el) => {
+        el.classList.remove('is-kb-active', 'row-selected');
       });
-      const targetRow = container.querySelector(`tr.erp-row[data-row-idx="${targetIdx}"]`);
+      const targetRow = container.querySelector(`[data-row-idx="${targetIdx}"]`);
       if (targetRow) {
         targetRow.classList.add('is-kb-active', 'row-selected');
         targetRow.scrollIntoView({ block: 'nearest' });
@@ -4156,21 +4000,22 @@ function renderTable(options = {}) {
     ? `<button type="button" data-action="toggle-only-noprice" class="noprice-filter-chip${state.filterOnlyNoPrice ? ' is-active' : ''}" title="${state.filterOnlyNoPrice ? 'Mostrar todos los contados' : 'Filtrar contados sin precio vigente para completar en tienda'}">S/ ? ${res.noPriceCount} sin precio</button>`
     : '';
 
-  const countedActorBarHtml = state.activeFilter === 'contados'
-    ? buildCountedActorSelectHtml(res.actorSummary, res.parsedActor)
+  const showThisDevChip = state.activeFilter === 'contados';
+  const thisDevChipHtml = showThisDevChip
+    ? `<button type="button" data-action="toggle-only-this-device" class="thisdev-filter-chip${state.filterOnlyThisDevice ? ' is-active' : ''}" aria-pressed="${Boolean(state.filterOnlyThisDevice)}" title="${state.filterOnlyThisDevice ? 'Mostrando solo productos contados por este equipo (clic para ver todo el almacén)' : 'Filtrar productos con al menos una toma ACTIVO desde este equipo'}">Solo este equipo (${res.thisDeviceCount || 0})</button>`
     : '';
 
   html += `
     <div class="results-meta-bar">
       <span class="results-title truncate">${escapeHtml(queryTitle)}</span>
       <div class="results-meta-right">
+        ${thisDevChipHtml}
         ${critChipHtml}
         ${noPriceChipHtml}
         ${showingHtml}
         <span class="results-level-tag">${nivelLabel}${relaxTag}</span>
       </div>
-    </div>
-    ${countedActorBarHtml}`;
+    </div>`;
 
   if (res.isWaitingSearch) {
     html += `
@@ -4187,8 +4032,12 @@ function renderTable(options = {}) {
       : 'Puedes registrarlo con "+ Sin código".';
 
     if (!state.searchQuery && state.activeFilter === 'contados') {
-      emptyTitle = 'Aún sin productos contados en esta vista';
-      emptySub = 'Busca un producto en "Todos" o revisa "Pendientes" para iniciar el conteo.';
+      emptyTitle = state.filterOnlyThisDevice
+        ? 'Sin productos contados por este equipo en esta vista'
+        : 'Aún sin productos contados en esta vista';
+      emptySub = state.filterOnlyThisDevice
+        ? 'Desactiva "Solo este equipo" para ver todo el almacén.'
+        : 'Busca un producto en "Todos" o revisa "Pendientes" para iniciar el conteo.';
     } else if (!state.searchQuery && state.activeFilter === 'pendientes') {
       emptyTitle = '¡Sin pendientes en esta vista!';
       emptySub = 'Todos los productos filtrados ya cuentan con al menos una toma confirmada.';
@@ -4204,8 +4053,150 @@ function renderTable(options = {}) {
   } else {
     const remaining = res.totalMatches - res.results.length;
     const moreLabel = state.searchQuery ? `Ver más (+${remaining})` : `Cargar más (+${remaining})`;
+    const isDeskGrid = Boolean(
+      (state.isDesktop || desktopMql.matches) &&
+      (state.catalogViewMode === 'grid2' || state.catalogViewMode === 'grid3')
+    );
+    const deskGridCols = state.catalogViewMode === 'grid3' ? 3 : 2;
+    const myDevIdForRows = String(state.deviceId || '').trim();
+    const hlQuery = (!res.isWaitingSearch && state.searchQuery) ? state.searchQuery : '';
 
-    html += `
+    if (isDeskGrid) {
+      html += `
+      <div class="catalog-card catalog-card--scroll catalog-card--desk-grid">
+        <div class="catalog-table-scroll desk-grid-scroll" tabindex="-1" style="outline:none;">
+          <div class="desk-card-grid is-cols-${deskGridCols}">`;
+
+      res.results.forEach((item, idx) => {
+        const acum = state.acumuladoMap[item.c];
+        const hasConfirmed = Boolean(acum && Number(acum.n) > 0);
+        const pend = pendingByCode[item.c] || null;
+        const isExactRow = idx === 0 && res.topExact;
+        const isPinnedRow = Boolean(state.pinned && state.pinned.item.c === item.c);
+
+        const activePrice = getItemActivePrice(item);
+        const priceText = activePrice !== null ? formatPrecioSoles(activePrice) : '';
+
+        const famFmt = formatFamilia(item.f);
+        const metaParts = [];
+        if (item.m) metaParts.push(`<span class="desk-grid-brand" title="${escapeHtml(item.m)}">${highlightSearchMatch(item.m, hlQuery)}</span>`);
+        if (famFmt) metaParts.push(`<span class="prod-fam-inline" title="${escapeHtml(famFmt)}">${highlightSearchMatch(famFmt, hlQuery)}</span>`);
+        if (item.u) metaParts.push(`<span class="prod-unit-inline">${escapeHtml(item.u)}</span>`);
+        const metaHtml = metaParts.join('<span class="prod-sep" aria-hidden="true">·</span>');
+
+        const sistText = verStock ? formatStockSistema(item, isSupervisor) : '';
+        const sysNum = verStock ? getNumericSystemStock(item) : NaN;
+        const totalContado = hasConfirmed
+          ? (pend ? roundNum(Number(acum.t) + Number(pend.t), 4) : Number(acum.t))
+          : (pend ? Number(pend.t) : NaN);
+        const diffInfo = (verStock && Number.isFinite(totalContado))
+          ? classifyCountDiff(totalContado, sysNum, activePrice || 0)
+          : null;
+        const thisDevContrib = (state.activeFilter === 'contados' && state.filterOnlyThisDevice)
+          ? getThisDeviceContributionForCode(item.c, pendingByCode, myDevIdForRows)
+          : null;
+        const thisDevBadgeHtml = (thisDevContrib && thisDevContrib.isPartial)
+          ? `<span class="actor-partial-badge is-mine" title="Otro equipo también contó este producto. CONT., SIST. y DIF. muestran el total real del almacén.">Este equipo: ${escapeHtml(formatQty(thisDevContrib.qty))}</span>`
+          : '';
+
+        let cardCls = 'desk-grid-card';
+        if (hasConfirmed) {
+          if (verStock && diffInfo && diffInfo.level !== 'neutral') {
+            cardCls += ` row-diff-${diffInfo.level}`;
+          } else if (!verStock) {
+            cardCls += ' row-counted';
+          }
+        } else if (pend) {
+          cardCls += ' row-pending';
+        } else if (isExactRow) {
+          cardCls += ' row-top-exact';
+        } else if (item.st === 0) {
+          cardCls += ' row-maestro-only';
+        }
+        if (isPinnedRow) cardCls += ' is-selected row-selected';
+        if (idx === state.activeSearchIndex) cardCls += ' is-kb-active';
+
+        const latestMeta = (hasConfirmed || pend) ? getLatestCountMetaForCode(item.c, pendingByCode) : null;
+        const lastTimeMicro = (latestMeta && latestMeta.ts) ? formatUltimaTomaMicro(latestMeta.ts) : '';
+        const timeTomasParts = [];
+        if (hasConfirmed && acum.n > 1) timeTomasParts.push(`${acum.n}t`);
+        else if (!hasConfirmed && pend && pend.n > 1) timeTomasParts.push(`${pend.n}p`);
+        if (lastTimeMicro) timeTomasParts.push(lastTimeMicro);
+        const timeTomasTxt = timeTomasParts.join(' · ');
+
+        const hasThumb = Boolean(item.ft === 1 && item.uf);
+        const thumb400 = hasThumb ? getDriveThumbUrl(item.uf, 400) : '';
+        const gridThumbOnErr = "var b=this.parentNode;if(b){b.setAttribute('data-action','take-photo');b.setAttribute('title','Sin foto · Tomar foto');b.className='desk-grid-photo-empty';b.innerHTML='<span class=&quot;desk-grid-photo-empty-lbl&quot;>Sin foto · Tomar</span>';}";
+        const photoBoxHtml = thumb400
+          ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" class="desk-grid-photo-btn" title="Ver o girar foto"><img src="${escapeHtml(thumb400)}" alt="" class="desk-grid-photo-img" loading="lazy" decoding="async" onerror="${gridThumbOnErr}">${hasConfirmed ? '<span class="desk-grid-photo-check" aria-hidden="true">✓</span>' : ''}</button>`
+          : `<button type="button" data-action="take-photo" data-code="${escapeHtml(item.c)}" class="desk-grid-photo-empty" title="Tomar o subir foto"><span class="desk-grid-photo-empty-lbl">Sin foto · Tomar</span></button>`;
+
+        const statusMicroBadge = hasConfirmed
+          ? '<span class="micro-tag micro-tag-ok">✓</span>'
+          : (pend ? `<span class="micro-tag ${pend.hasError ? 'micro-tag-err' : 'micro-tag-pend'}">${pend.hasError ? '⚠' : '⏳'}</span>` : '');
+
+        const quickSaveHtml = hasVoiceQty
+          ? `<button type="button" data-action="quick-save-voice" data-code="${escapeHtml(item.c)}" title="Guardar directo" class="quick-voice-save-btn">✓${escapeHtml(formatQty(qtyNum))}</button>`
+          : '';
+
+        let statsHtml = '';
+        if (hasConfirmed) {
+          const pendAddHtml = pend
+            ? `<span class="mcb-pend-pill${pend.hasError ? ' cont-val-err' : ''}">${pend.hasError ? '⚠' : '⏳'}+${escapeHtml(formatQty(pend.t))}</span>`
+            : '';
+          statsHtml = `
+            <div class="desk-grid-stats">
+              <div class="desk-grid-cont-group">
+                <div class="desk-grid-cont-pill"><span class="desk-grid-cont-lbl">CONT.</span><span class="desk-grid-cont-num">${escapeHtml(formatQty(acum.t))}</span></div>
+                ${pendAddHtml}
+              </div>
+              <div class="desk-grid-dif-group">
+                ${verStock ? `<span class="desk-grid-sist">Sist. ${escapeHtml(Number.isFinite(sysNum) ? formatQty(sysNum) : sistText)}</span>${diffInfo && diffInfo.level !== 'neutral' ? `<span class="diff-badge diff-badge--${diffInfo.level}" title="${escapeHtml(diffInfo.tooltip)}">${escapeHtml(diffInfo.label)}</span>` : ''}` : '<span class="mcb-ok-check" aria-hidden="true">✓</span>'}
+              </div>
+            </div>`;
+        } else if (pend) {
+          const pendIcon = pend.hasError ? '⚠' : '⏳';
+          const errCls = pend.hasError ? ' cont-val-err' : '';
+          statsHtml = `
+            <div class="desk-grid-stats">
+              <div class="desk-grid-cont-group"><span class="mcb-pend-pill${errCls}">${pendIcon}${escapeHtml(formatQty(pend.t))}</span></div>
+              <div class="desk-grid-dif-group">
+                ${verStock ? `<span class="desk-grid-sist">Sist. ${escapeHtml(Number.isFinite(sysNum) ? formatQty(sysNum) : sistText)}</span>${diffInfo && diffInfo.level !== 'neutral' ? `<span class="diff-badge diff-badge--${diffInfo.level}" title="${escapeHtml(diffInfo.tooltip)}">${escapeHtml(diffInfo.label)}</span>` : ''}` : ''}
+              </div>
+            </div>`;
+        } else if (verStock) {
+          statsHtml = `
+            <div class="desk-grid-stats is-uncounted">
+              <span class="desk-grid-sist">Sist. ${escapeHtml(sistText)}</span>
+              <span class="cont-val-empty">—</span>
+            </div>`;
+        }
+
+        html += `
+            <article data-action="select-row" data-code="${escapeHtml(item.c)}" data-row-idx="${idx}" class="${cardCls}">
+              ${photoBoxHtml}
+              <div class="desk-grid-body">
+                <div class="desk-grid-top">
+                  <div class="desk-grid-code-wrap">
+                    ${statusMicroBadge}
+                    <span class="desk-grid-code" title="${escapeHtml(item.c)}">${highlightSearchMatch(item.c, hlQuery)}</span>
+                    ${item.a === 0 ? '<span class="micro-tag micro-tag-inact">INACT</span>' : ''}
+                    ${item.st === 0 ? '<span class="micro-tag micro-tag-maestro">M</span>' : ''}
+                  </div>
+                  ${priceText ? `<span class="desk-grid-price">${escapeHtml(priceText)}</span>` : ''}
+                </div>
+                <div class="desk-grid-title line-clamp-2">${isExactRow ? '<span class="exact-star">★</span>' : ''}${highlightSearchMatch(item.d, hlQuery)}</div>
+                ${metaHtml ? `<div class="desk-grid-meta">${metaHtml}</div>` : ''}
+                ${(thisDevBadgeHtml || timeTomasTxt || quickSaveHtml) ? `<div class="desk-grid-aux">${thisDevBadgeHtml}${timeTomasTxt ? `<span class="desk-grid-time">${escapeHtml(timeTomasTxt)}</span>` : ''}${quickSaveHtml}</div>` : ''}
+                ${statsHtml}
+              </div>
+            </article>`;
+      });
+
+      html += `
+          </div>`;
+    } else {
+      html += `
       <div class="catalog-card catalog-card--scroll">
         <div class="catalog-table-scroll" tabindex="-1" style="outline:none;">
           <table class="erp-table">
@@ -4222,50 +4213,48 @@ function renderTable(options = {}) {
             </thead>
             <tbody>`;
 
-    const hlQuery = (!res.isWaitingSearch && state.searchQuery) ? state.searchQuery : '';
+      res.results.forEach((item, idx) => {
+        const acum = state.acumuladoMap[item.c];
+        const hasConfirmed = Boolean(acum && Number(acum.n) > 0);
+        const pend = pendingByCode[item.c] || null;
+        const isExactRow = idx === 0 && res.topExact;
+        const isPinnedRow = Boolean(state.pinned && state.pinned.item.c === item.c);
 
-    res.results.forEach((item, idx) => {
-      const acum = state.acumuladoMap[item.c];
-      const hasConfirmed = Boolean(acum && Number(acum.n) > 0);
-      const pend = pendingByCode[item.c] || null;
-      const isExactRow = idx === 0 && res.topExact;
-      const isPinnedRow = Boolean(state.pinned && state.pinned.item.c === item.c);
+        const activePrice = getItemActivePrice(item);
+        const priceText = activePrice !== null ? formatPrecioSoles(activePrice) : '';
+        const mobilePricePillHtml = priceText
+          ? `<span class="prod-price-pill-mobile">${escapeHtml(priceText)}</span>`
+          : '';
 
-      const activePrice = getItemActivePrice(item);
-      const priceText = activePrice !== null ? formatPrecioSoles(activePrice) : '';
-      const mobilePricePillHtml = priceText
-        ? `<span class="prod-price-pill-mobile">${escapeHtml(priceText)}</span>`
-        : '';
+        const famFmt = formatFamilia(item.f);
+        const metaSegments = [];
+        if (item.m) {
+          metaSegments.push(`<span class="prod-meta-brand" title="${escapeHtml(item.m)}">${highlightSearchMatch(item.m, hlQuery)}</span>`);
+        }
+        if (famFmt) {
+          metaSegments.push(`<span class="prod-fam-inline" title="${escapeHtml(famFmt)}">${highlightSearchMatch(famFmt, hlQuery)}</span>`);
+        }
+        if (item.u) {
+          metaSegments.push(`<span class="prod-unit-inline">${escapeHtml(item.u)}</span>`);
+        }
+        const metaTrailHtml = metaSegments.join('<span class="prod-sep" aria-hidden="true">·</span>');
+        const mobileCodePrefixHtml = `<span class="prod-code-mobile-wrap"><span class="prod-code-mobile">${highlightSearchMatch(item.c, hlQuery)}</span></span>`;
 
-      const famFmt = formatFamilia(item.f);
-      const metaSegments = [];
-      if (item.m) {
-        metaSegments.push(`<span class="prod-meta-brand" title="${escapeHtml(item.m)}">${highlightSearchMatch(item.m, hlQuery)}</span>`);
-      }
-      if (famFmt) {
-        metaSegments.push(`<span class="prod-fam-inline" title="${escapeHtml(famFmt)}">${highlightSearchMatch(famFmt, hlQuery)}</span>`);
-      }
-      if (item.u) {
-        metaSegments.push(`<span class="prod-unit-inline">${escapeHtml(item.u)}</span>`);
-      }
-      const metaTrailHtml = metaSegments.join('<span class="prod-sep" aria-hidden="true">·</span>');
-      const mobileCodePrefixHtml = `<span class="prod-code-mobile-wrap"><span class="prod-code-mobile">${highlightSearchMatch(item.c, hlQuery)}</span></span>`;
-
-      const sistText = verStock ? formatStockSistema(item, isSupervisor) : '';
-      const sysNum = verStock ? getNumericSystemStock(item) : NaN;
-      const totalContado = hasConfirmed
-        ? (pend ? roundNum(Number(acum.t) + Number(pend.t), 4) : Number(acum.t))
-        : (pend ? Number(pend.t) : NaN);
-      // Regla anti-error de auditoría: DIF. SIEMPRE se calcula contra el TOTAL real del almacén (nunca contra aporte parcial)
-      const diffInfo = (verStock && Number.isFinite(totalContado))
-        ? classifyCountDiff(totalContado, sysNum, activePrice || 0)
-        : null;
-      const actorContrib = (state.activeFilter === 'contados' && res.parsedActor)
-        ? getActorContributionForCode(item.c, res.parsedActor, pendingByCode)
-        : null;
-      const partialBadgeHtml = (actorContrib && actorContrib.isPartial)
-        ? `<span class="actor-partial-badge${actorContrib.isMine ? ' is-mine' : ''}" title="Contado por ${actorContrib.actorCount || '2+'} usuarios/equipos. CONT., SIST. y DIF. muestran el total real del almacén.">${actorContrib.isMine ? 'Tú' : 'Aporte'}: ${escapeHtml(formatQty(actorContrib.qty))}</span>`
-        : '';
+        const sistText = verStock ? formatStockSistema(item, isSupervisor) : '';
+        const sysNum = verStock ? getNumericSystemStock(item) : NaN;
+        const totalContado = hasConfirmed
+          ? (pend ? roundNum(Number(acum.t) + Number(pend.t), 4) : Number(acum.t))
+          : (pend ? Number(pend.t) : NaN);
+        // Regla anti-error de auditoría: DIF. SIEMPRE se calcula contra el TOTAL real del almacén (nunca contra aporte parcial)
+        const diffInfo = (verStock && Number.isFinite(totalContado))
+          ? classifyCountDiff(totalContado, sysNum, activePrice || 0)
+          : null;
+        const thisDevContrib = (state.activeFilter === 'contados' && state.filterOnlyThisDevice)
+          ? getThisDeviceContributionForCode(item.c, pendingByCode, myDevIdForRows)
+          : null;
+        const partialBadgeHtml = (thisDevContrib && thisDevContrib.isPartial)
+          ? `<span class="actor-partial-badge is-mine" title="Otro equipo también contó este producto. CONT., SIST. y DIF. muestran el total real del almacén.">Este equipo: ${escapeHtml(formatQty(thisDevContrib.qty))}</span>`
+          : '';
 
       let rowCls = 'erp-row';
       if (hasConfirmed) {
@@ -4455,9 +4444,10 @@ function renderTable(options = {}) {
               </tr>`;
     });
 
-    html += `
+      html += `
             </tbody>
           </table>`;
+    }
 
     if (remaining > 0) {
       html += `
@@ -7717,7 +7707,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true, tipoInfo
  */
 function buildCatalogoMovilHtml(report, options = {}) {
   const defaultMode = options.defaultMode === 'inventario' ? 'inventario' : 'comercial';
-  const defaultPdfCols = [2, 3, 4, 5].includes(Number(options.defaultPdfCols)) ? Number(options.defaultPdfCols) : 4;
+  const defaultPdfCols = [2, 3, 4, 5, 6, 7, 8].includes(Number(options.defaultPdfCols)) ? Number(options.defaultPdfCols) : 4;
   const k = report.kpis || {};
   const canSeeStock = report.ver_stock === true;
   const includePrice = report.incluir_precio_tienda === true;
@@ -7819,10 +7809,13 @@ function buildCatalogoMovilHtml(report, options = {}) {
     .chip { border: 1px solid #CBD5E1; background: #F8FAFC; color: #334155; border-radius: 999px; padding: 5px 10px; font-size: 11px; font-weight: 700; cursor: pointer; }
     .chip.is-active { background: #0F172A; color: #FFFFFF; border-color: #0F172A; }
     .chip.chip-venc.is-active { background: #9F1239; border-color: #9F1239; color: #FFFFFF; }
-    .print-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 4px; border-top: 1px dashed #E2E8F0; }
-    .pdf-field { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 700; color: #475569; }
-    .pdf-hint { font-size: 11px; color: #B45309; font-weight: 700; }
-    .pdf-hint.hidden { display: none; }
+    .print-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 4px; border-top: 1px dashed #E2E8F0; max-width: 100%; }
+    .pdf-field { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 700; color: #475569; white-space: nowrap; }
+    .pdf-hint-wrap { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 3px 8px; border-radius: 8px; background: #FFFBEB; border: 1px solid #F59E0B; max-width: 100%; }
+    .pdf-hint-wrap.hidden { display: none; }
+    .pdf-hint { font-size: 11px; color: #92400E; font-weight: 750; }
+    .pdf-hint-btn { border: 1px solid #D97706; background: #FEF3C7; color: #92400E; border-radius: 6px; padding: 2px 8px; font-size: 10.5px; font-weight: 800; cursor: pointer; white-space: nowrap; }
+    .pdf-hint-btn:hover { background: #FDE68A; }
     .pbtn { border: none; border-radius: 8px; padding: 8px 12px; font-size: 11.5px; font-weight: 750; cursor: pointer; background: #1E3A8A; color: #FFFFFF; }
     .pbtn--sec { background: #334155; }
     .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; padding: 10px 14px 0; }
@@ -7873,6 +7866,58 @@ function buildCatalogoMovilHtml(report, options = {}) {
       body.mode-grid[data-pdf-cols="3"] .card-img { height: 132px; max-height: 132px; }
       body.mode-grid[data-pdf-cols="4"] .card-img { height: 112px; max-height: 112px; }
       body.mode-grid[data-pdf-cols="5"] .card-img { height: 92px; max-height: 92px; }
+      /* Modo compacto: 6 columnas */
+      body.mode-grid[data-pdf-cols="6"] .grid { gap: 2mm; padding: 2px 0 0; }
+      body.mode-grid[data-pdf-cols="6"] .card { border-radius: 5px; }
+      body.mode-grid[data-pdf-cols="6"] .card-img { height: 74px; max-height: 74px; padding: 3px; }
+      body.mode-grid[data-pdf-cols="6"][data-pdf-orient="landscape"] .card-img { height: 94px; max-height: 94px; }
+      body.mode-grid[data-pdf-cols="6"] .card-body { padding: 4px; gap: 2px; }
+      body.mode-grid[data-pdf-cols="6"] .code-pill { font-size: 7.5px; padding: 0.5px 4px; }
+      body.mode-grid[data-pdf-cols="6"] .unit-pill { font-size: 6.5px; padding: 0.5px 3px; }
+      body.mode-grid[data-pdf-cols="6"] .card-desc { font-size: 8.5px; line-height: 1.2; min-height: 2.4em; }
+      body.mode-grid[data-pdf-cols="6"] .card-meta { font-size: 7px; }
+      body.mode-grid[data-pdf-cols="6"] .card-price-com { font-size: 9px; padding: 2px 4px; border-radius: 4px; }
+      body.mode-grid[data-pdf-cols="6"] .stat .lbl { font-size: 6.5px; }
+      body.mode-grid[data-pdf-cols="6"] .stat strong { font-size: 8.5px; }
+      body.mode-grid[data-pdf-cols="6"] .badge { font-size: 6.5px; padding: 0.5px 3px; }
+      body.mode-grid[data-pdf-cols="6"] .card-foot { font-size: 6.5px; line-height: 1.15; }
+      /* Modo ultra-compacto: 7-8 columnas */
+      body.mode-grid[data-pdf-cols="7"] .grid,
+      body.mode-grid[data-pdf-cols="8"] .grid { gap: 1.5mm; padding: 2px 0 0; }
+      body.mode-grid[data-pdf-cols="7"] .card,
+      body.mode-grid[data-pdf-cols="8"] .card { border-radius: 4px; break-inside: avoid; page-break-inside: avoid; overflow: hidden; }
+      body.mode-grid[data-pdf-cols="7"] .card-img { height: 58px; max-height: 58px; padding: 2px; }
+      body.mode-grid[data-pdf-cols="7"][data-pdf-orient="landscape"] .card-img { height: 78px; max-height: 78px; }
+      body.mode-grid[data-pdf-cols="8"] .card-img { height: 50px; max-height: 50px; padding: 2px; }
+      body.mode-grid[data-pdf-cols="8"][data-pdf-orient="landscape"] .card-img { height: 66px; max-height: 66px; }
+      body.mode-grid[data-pdf-cols="7"] .card-body,
+      body.mode-grid[data-pdf-cols="8"] .card-body { padding: 3px; gap: 2px; }
+      body.mode-grid[data-pdf-cols="7"] .card-top,
+      body.mode-grid[data-pdf-cols="8"] .card-top { gap: 2px; }
+      body.mode-grid[data-pdf-cols="7"] .code-pill,
+      body.mode-grid[data-pdf-cols="8"] .code-pill { font-size: 6.5px; padding: 0.5px 3px; line-height: 1.1; }
+      body.mode-grid[data-pdf-cols="7"] .unit-pill,
+      body.mode-grid[data-pdf-cols="8"] .unit-pill { font-size: 6px; padding: 0.5px 2.5px; line-height: 1.1; }
+      body.mode-grid[data-pdf-cols="7"] .card-desc { font-size: 7.5px; line-height: 1.15; min-height: 2.3em; }
+      body.mode-grid[data-pdf-cols="8"] .card-desc { font-size: 7px; line-height: 1.15; min-height: 2.3em; }
+      body.mode-grid[data-pdf-cols="7"] .card-price-com,
+      body.mode-grid[data-pdf-cols="8"] .card-price-com { font-size: 8px; padding: 2px 3px; border-radius: 3px; line-height: 1.1; }
+      body.mode-grid.view-comercial[data-pdf-cols="7"] .card-meta,
+      body.mode-grid.view-comercial[data-pdf-cols="8"] .card-meta { display: none !important; }
+      body.mode-grid.view-inventario[data-pdf-cols="7"] .card-meta,
+      body.mode-grid.view-inventario[data-pdf-cols="8"] .card-meta { font-size: 6px; line-height: 1.1; }
+      body.mode-grid[data-pdf-cols="7"] .card-stats,
+      body.mode-grid[data-pdf-cols="8"] .card-stats { gap: 4px; padding: 2px 0; }
+      body.mode-grid[data-pdf-cols="7"] .stat .lbl,
+      body.mode-grid[data-pdf-cols="8"] .stat .lbl { font-size: 5.8px; }
+      body.mode-grid[data-pdf-cols="7"] .stat strong,
+      body.mode-grid[data-pdf-cols="8"] .stat strong { font-size: 7.5px; }
+      body.mode-grid[data-pdf-cols="7"] .badges,
+      body.mode-grid[data-pdf-cols="8"] .badges { gap: 2px; margin-top: 2px; break-inside: avoid; }
+      body.mode-grid[data-pdf-cols="7"] .badge,
+      body.mode-grid[data-pdf-cols="8"] .badge { font-size: 5.8px; padding: 0.5px 2.5px; line-height: 1.1; }
+      body.mode-grid[data-pdf-cols="7"] .card-foot,
+      body.mode-grid[data-pdf-cols="8"] .card-foot { font-size: 6px; line-height: 1.15; margin-top: 2px; break-inside: avoid; }
       body.mode-grid .card-body { padding: 5px 6px 6px; gap: 3px; }
       body.mode-grid .code-pill { font-size: 8.5px; padding: 1px 5px; }
       body.mode-grid .unit-pill { font-size: 8px; padding: 1px 4px; }
@@ -7892,7 +7937,7 @@ function buildCatalogoMovilHtml(report, options = {}) {
     }
   </style>
 </head>
-<body class="mode-grid view-${defaultMode}" data-pdf-cols="${defaultPdfCols}">
+<body class="mode-grid view-${defaultMode}" data-pdf-cols="${defaultPdfCols}" data-pdf-orient="portrait">
   <header class="topbar">
     <div>
       <h1>
@@ -7934,6 +7979,9 @@ function buildCatalogoMovilHtml(report, options = {}) {
           <option value="3" ${defaultPdfCols === 3 ? 'selected' : ''}>3</option>
           <option value="4" ${defaultPdfCols === 4 ? 'selected' : ''}>4</option>
           <option value="5" ${defaultPdfCols === 5 ? 'selected' : ''}>5</option>
+          <option value="6" ${defaultPdfCols === 6 ? 'selected' : ''}>6 (compacto)</option>
+          <option value="7" ${defaultPdfCols === 7 ? 'selected' : ''}>7 (ultra)</option>
+          <option value="8" ${defaultPdfCols === 8 ? 'selected' : ''}>8 (ultra)</option>
         </select>
       </label>
       <label class="pdf-field" for="cat-pdf-orient">
@@ -7943,7 +7991,10 @@ function buildCatalogoMovilHtml(report, options = {}) {
           <option value="landscape">A4 Horizontal</option>
         </select>
       </label>
-      <span id="cat-pdf-hint" class="pdf-hint hidden">Sugerencia: usa A4 Horizontal con 5 columnas.</span>
+      <span id="cat-pdf-hint" class="pdf-hint-wrap hidden">
+        <span class="pdf-hint">Tip: mejor en A4 Horizontal</span>
+        <button type="button" id="cat-pdf-use-landscape" class="pdf-hint-btn">Usar Horizontal</button>
+      </span>
       <button type="button" class="pbtn" onclick="printMode('grid')">🖨 Imprimir / PDF Catálogo</button>
       <button type="button" class="pbtn pbtn--sec" onclick="printMode('single')">📄 PDF 1 ficha/hoja</button>
     </div>
@@ -7967,17 +8018,21 @@ function buildCatalogoMovilHtml(report, options = {}) {
       var colsSel = document.getElementById('cat-pdf-cols');
       var orientSel = document.getElementById('cat-pdf-orient');
       var hintEl = document.getElementById('cat-pdf-hint');
+      var useLandscapeBtn = document.getElementById('cat-pdf-use-landscape');
 
       function updatePrintLayout() {
         var cols = colsSel ? colsSel.value : '4';
+        var colsNum = Number(cols) || 4;
         var orient = orientSel ? orientSel.value : 'portrait';
+        var pageMargin = colsNum >= 6 ? '5mm' : '7mm';
         document.documentElement.style.setProperty('--pdf-cols', cols);
         document.body.setAttribute('data-pdf-cols', cols);
+        document.body.setAttribute('data-pdf-orient', orient);
         if (printPageStyle) {
-          printPageStyle.textContent = '@page { size: A4 ' + orient + '; margin: 7mm; }';
+          printPageStyle.textContent = '@page { size: A4 ' + orient + '; margin: ' + pageMargin + '; }';
         }
         if (hintEl) {
-          hintEl.classList.toggle('hidden', !(cols === '5' && orient === 'portrait'));
+          hintEl.classList.toggle('hidden', !(colsNum >= 6 && orient === 'portrait'));
         }
       }
 
@@ -8030,6 +8085,12 @@ function buildCatalogoMovilHtml(report, options = {}) {
       });
       if (colsSel) colsSel.addEventListener('change', updatePrintLayout);
       if (orientSel) orientSel.addEventListener('change', updatePrintLayout);
+      if (useLandscapeBtn) {
+        useLandscapeBtn.addEventListener('click', function() {
+          if (orientSel) orientSel.value = 'landscape';
+          updatePrintLayout();
+        });
+      }
 
       window.printMode = function(mode) {
         updatePrintLayout();
@@ -8510,10 +8571,10 @@ function logout() {
   if (state.resumenTimer) clearInterval(state.resumenTimer);
   state.session = null;
   state.pinned = null;
-  state.filterCountedActor = '';
+  state.filterOnlyThisDevice = false;
+  state.recentOnlyThisDevice = true;
   state.filterOnlyNoPrice = false;
   state.filterOnlyCrit = false;
-  state.actoresBloque = { usuarios: [], dispositivos: [] };
   state.logCache.clear();
   state.logRequestSeq++;
   state.modalLogRequestSeq++;
@@ -8609,6 +8670,9 @@ function bindEvents() {
     }
     if (state.pinned) {
       syncKeypadAndInputMode({ focusOnSelect: false });
+    }
+    if (state.session && state.activeTab === 'conteo' && state.catalogViewMode !== 'list') {
+      renderTable({ preserveScroll: true });
     }
   };
   if (typeof desktopMql.addEventListener === 'function') {
@@ -8993,7 +9057,7 @@ function bindEvents() {
 
     const action = actionEl.getAttribute('data-action');
     const code = actionEl.getAttribute('data-code');
-    const rowEl = actionEl.closest('tr[data-row-idx]');
+    const rowEl = actionEl.closest('[data-row-idx]');
 
     if (action === 'take-photo' && code) {
       e.stopPropagation();
@@ -9058,6 +9122,14 @@ function bindEvents() {
       }
       return;
     }
+    if (action === 'toggle-only-this-device') {
+      e.stopPropagation();
+      state.filterOnlyThisDevice = !state.filterOnlyThisDevice;
+      state.resultLimit = getBatchStepForCurrentView();
+      state.pendingKbReset = true;
+      renderTable();
+      return;
+    }
     if (action === 'toggle-only-crit') {
       e.stopPropagation();
       state.filterOnlyCrit = !state.filterOnlyCrit;
@@ -9095,6 +9167,12 @@ function bindEvents() {
     }
     if (action === 'open-sin-codigo') {
       openSinCodigoModal(state.searchQuery || '', state.voicePending ? String(state.voicePending.quantity) : '');
+      return;
+    }
+    if (action === 'toggle-recent-this-device') {
+      e.stopPropagation();
+      state.recentOnlyThisDevice = !state.recentOnlyThisDevice;
+      renderTable({ preserveScroll: true });
       return;
     }
     if (action === 'toggle-recent-box') {
@@ -9135,15 +9213,20 @@ function bindEvents() {
     }
   });
 
-  // --- Filtro por usuario / dispositivo en Ya contados ---
-  document.getElementById('view-conteo').addEventListener('change', (e) => {
-    const sel = e.target.closest('#filter-counted-actor');
-    if (!sel) return;
-    state.filterCountedActor = String(sel.value || '');
-    state.resultLimit = getBatchStepForCurrentView();
-    state.pendingKbReset = true;
-    renderTable();
-  });
+  // --- Selector de vista en escritorio (☰ Lista | ▦ 2 | ▦ 3) ---
+  const deskViewSwitch = document.getElementById('desk-view-switch');
+  if (deskViewSwitch) {
+    deskViewSwitch.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-view-mode]');
+      if (!btn) return;
+      const nextMode = btn.getAttribute('data-view-mode');
+      if (!['list', 'grid2', 'grid3'].includes(nextMode)) return;
+      state.catalogViewMode = nextMode;
+      try { localStorage.setItem(STORAGE_KEYS.CATALOG_VIEW_MODE, nextMode); } catch (_) { }
+      updateCatalogViewToggleDOM();
+      if (state.activeTab === 'conteo') renderTable();
+    });
+  }
 
   // --- Reconteo ---
   document.getElementById('view-reconteo').addEventListener('click', (e) => {
@@ -9546,6 +9629,8 @@ async function initApp() {
   state.zonaActiva = localStorage.getItem(STORAGE_KEYS.ZONA_ACTIVA) || state.zonas[0];
   if (!state.zonas.includes(state.zonaActiva)) state.zonas.push(state.zonaActiva);
   state.familiaActiva = localStorage.getItem(STORAGE_KEYS.FAMILIA_ACTIVA) || 'TODAS';
+  const savedViewMode = localStorage.getItem(STORAGE_KEYS.CATALOG_VIEW_MODE);
+  state.catalogViewMode = ['list', 'grid2', 'grid3'].includes(savedViewMode) ? savedViewMode : 'list';
 
   loadTxQueue();
   await loadAuxOfflineQueues();
@@ -9568,7 +9653,6 @@ async function initApp() {
       state.familias = cachedCatalog.familias || [];
       state.colaReconteo = cachedCatalog.cola_reconteo || [];
       state.acumuladoMap = resolveCachedAcumuladoMap(cachedAcum, cachedCatalog, parsedSession);
-      state.actoresBloque = resolveCachedActores(cachedAcum, parsedSession);
       state.ultimosBloque = resolveCachedUltimos(cachedAcum, parsedSession);
       indexCatalog(cachedCatalog.catalogo || []);
       enterMainApp();
