@@ -3714,7 +3714,9 @@ function buildRecentInventoriedHtml() {
       html += '<div class="recent-list">';
       recent.forEach((entry) => {
         const catItem = state.catalogoMap.get(entry.codigo);
-        const shortDesc = catItem ? shortenDesc(catItem.d, state.isDesktop ? 44 : 24) : 'Artículo';
+        const fullDesc = (catItem && catItem.d) ? String(catItem.d).trim() : 'Artículo';
+        const shortDesc = catItem ? shortenDesc(catItem.d, 44) : 'Artículo';
+        const codeDisplay = String(entry.codigo || '').trim() || 'S/C';
         const famRecentFmt = catItem ? formatFamilia(catItem.f) : '';
         const famRecentHtml = famRecentFmt ? ` <span class="recent-fam-tag">${escapeHtml(famRecentFmt)}</span>` : '';
         const fechaTxt = formatFechaHoraHistorial(entry.fecha_hora, false) || '--:--';
@@ -3748,16 +3750,26 @@ function buildRecentInventoriedHtml() {
 
         const thumbUrl = (catItem && catItem.ft === 1 && catItem.uf) ? getDriveThumbUrl(catItem.uf, 120) : '';
         const thumbHtml = thumbUrl
-          ? `<button type="button" data-action="view-recent-photo" data-code="${escapeHtml(entry.codigo)}" class="recent-thumb-btn" title="Ver foto ampliada" aria-label="Ver foto de ${escapeHtml(entry.codigo)}"><img src="${escapeHtml(thumbUrl)}" alt="" class="recent-thumb-img" width="36" height="36" loading="lazy" decoding="async" onerror="this.style.display='none';if(this.parentNode){this.parentNode.classList.add('is-placeholder');}"><span class="recent-thumb-placeholder" aria-hidden="true">▫</span></button>`
+          ? `<button type="button" data-action="view-recent-photo" data-code="${escapeHtml(entry.codigo)}" class="recent-thumb-btn" title="Ver foto ampliada" aria-label="Ver foto de ${escapeHtml(codeDisplay)}"><img src="${escapeHtml(thumbUrl)}" alt="" class="recent-thumb-img" width="36" height="36" loading="lazy" decoding="async" onerror="this.style.display='none';if(this.parentNode){this.parentNode.classList.add('is-placeholder');}"><span class="recent-thumb-placeholder" aria-hidden="true">▫</span></button>`
           : '<div class="recent-thumb-btn is-placeholder" aria-hidden="true"><span class="recent-thumb-placeholder">▫</span></div>';
 
         html += `
           <div data-action="select-recent" data-code="${escapeHtml(entry.codigo)}" class="${rowCls}">
             ${thumbHtml}
-            <div class="recent-row-main truncate">
-              ${statusPrefix}<strong class="tabular-nums" style="color:#0F172A;">${escapeHtml(fechaTxt)}</strong> · <span style="color:#0F172A;font-weight:650;">${escapeHtml(shortDesc)}</span> <span class="recent-code-tag">${escapeHtml(entry.codigo)}</span>${famRecentHtml} · <span class="${qtyCls}">${escapeHtml(qtyTxt)}</span> · ${escapeHtml(zonaTxt)} · ${escapeHtml(userTxt)}
+            <div class="recent-row-main">
+              <div class="recent-row-pc truncate">
+                ${statusPrefix}<strong class="tabular-nums" style="color:#0F172A;">${escapeHtml(fechaTxt)}</strong> · <span style="color:#0F172A;font-weight:650;">${escapeHtml(shortDesc)}</span> <span class="recent-code-tag">${escapeHtml(codeDisplay)}</span>${famRecentHtml} · <span class="${qtyCls} recent-qty-pill-pc">${escapeHtml(qtyTxt)}</span> · ${escapeHtml(zonaTxt)} · ${escapeHtml(userTxt)}
+              </div>
+              <div class="recent-row-mob">
+                <div class="recent-mob-line1">${statusPrefix}${escapeHtml(fullDesc)}</div>
+                <div class="recent-mob-line2">
+                  <span class="recent-mob-code">${escapeHtml(codeDisplay)}</span>
+                  <span class="recent-mob-qty${entry._isPendingLocal ? ' is-pending' : ''}">${escapeHtml(qtyTxt)}</span>
+                  <span class="recent-mob-time tabular-nums">${escapeHtml(fechaTxt)}</span>
+                </div>
+              </div>
             </div>
-            <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
+            <div class="recent-row-actions">
               ${discardRecentBtn}
               ${annulRecentBtn}
               ${corregirBtn}

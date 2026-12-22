@@ -5007,6 +5007,119 @@ button:disabled {
   color: #475569;
 }
 
+.recent-row-actions {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.recent-row-pc {
+  display: block;
+}
+
+.recent-row-mob {
+  display: none;
+}
+
+.recent-qty-pill-pc {
+  display: inline-block;
+  background: #0F172A;
+  color: #FFFFFF;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.15;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.recent-qty--pending.recent-qty-pill-pc {
+  background: #334155;
+  color: #FFFFFF;
+}
+
+@media (max-width: 899px) {
+  .recent-row-pc {
+    display: none;
+  }
+
+  .recent-row-mob {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .recent-mob-line1 {
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1.22;
+    color: #0F172A;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .recent-mob-line2 {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: nowrap;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .recent-mob-code {
+    flex-shrink: 0;
+    background: #E2E8F0;
+    color: #0F172A;
+    font-size: 11px;
+    font-weight: 800;
+    line-height: 1.2;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .recent-mob-qty {
+    flex-shrink: 0;
+    background: #0F172A;
+    color: #FFFFFF;
+    font-size: 11px;
+    font-weight: 800;
+    line-height: 1.2;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .recent-mob-qty.is-pending {
+    background: #334155;
+  }
+
+  .recent-mob-time {
+    font-size: 11px;
+    color: #475569;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+}
+
+@media (max-width: 420px) {
+  .recent-btn-annul,
+  .recent-btn-corregir {
+    height: auto;
+    padding: 4px 8px;
+    font-size: 11px;
+    line-height: 1.1;
+  }
+}
+
 .recent-thumb-btn {
   width: 32px;
   height: 32px;
