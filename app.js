@@ -496,6 +496,100 @@ function escapeHtml(str) {
 }
 
 /**
+ * Resalta coincidencias de búsqueda de forma segura (sin XSS ni corrupción de entidades HTML):
+ * normaliza sin tildes ni mayúsculas, mapea los índices al texto original y escapa cada
+ * fragmento antes de envolver los tokens coincidentes en <mark class="search-hl">...</mark>.
+ */
+function highlightSearchMatch(text, query) {
+  const rawText = String(text === undefined || text === null ? '' : text);
+  if (!rawText) return '';
+  const rawQuery = String(query === undefined || query === null ? '' : query).trim();
+  if (!rawQuery) return escapeHtml(rawText);
+
+  // Construir versión normalizada (sin tildes, minúsculas) y mapa de índices al string original
+  let folded = '';
+  const posMap = [];
+  let origIdx = 0;
+  for (const ch of rawText) {
+    const f = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    for (let k = 0; k < f.length; k++) {
+      posMap.push({ start: origIdx, end: origIdx + ch.length });
+    }
+    folded += f;
+    origIdx += ch.length;
+  }
+  if (!folded) return escapeHtml(rawText);
+
+  // Tokenizar búsqueda respetando medidas (3/4, #16, 2x4) y evitando duplicados
+  const rawTokens = Array.from(new Set(
+    rawQuery
+      .split(/\s+/)
+      .map((t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/^[,.;:()]+|[,.;:()]+$/g, ''))
+      .filter((t) => t.length > 0)
+  ));
+  if (rawTokens.length === 0) return escapeHtml(rawText);
+
+  const ranges = [];
+  for (let ti = 0; ti < rawTokens.length; ti++) {
+    const tok = rawTokens[ti];
+    let foundAny = false;
+    let from = 0;
+    while (from <= folded.length - tok.length) {
+      const idx = folded.indexOf(tok, from);
+      if (idx === -1) break;
+      const startOrig = posMap[idx].start;
+      const endOrig = posMap[idx + tok.length - 1].end;
+      ranges.push([startOrig, endOrig]);
+      foundAny = true;
+      from = idx + Math.max(1, tok.length);
+    }
+    // Respaldo para plural simple (ej. "codos" -> "CODO", "fierros" -> "FIERRO")
+    if (!foundAny && tok.length >= 4 && /^[a-zñ]+$/.test(tok)) {
+      const sing = singularizarSimple(tok);
+      if (sing && sing !== tok && sing.length >= 2) {
+        let sFrom = 0;
+        while (sFrom <= folded.length - sing.length) {
+          const sIdx = folded.indexOf(sing, sFrom);
+          if (sIdx === -1) break;
+          ranges.push([posMap[sIdx].start, posMap[sIdx + sing.length - 1].end]);
+          sFrom = sIdx + Math.max(1, sing.length);
+        }
+      }
+    }
+  }
+
+  if (ranges.length === 0) return escapeHtml(rawText);
+
+  // Ordenar y fusionar intervalos solapados o adyacentes
+  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged = [ranges[0]];
+  for (let i = 1; i < ranges.length; i++) {
+    const prev = merged[merged.length - 1];
+    const cur = ranges[i];
+    if (cur[0] <= prev[1]) {
+      if (cur[1] > prev[1]) prev[1] = cur[1];
+    } else {
+      merged.push(cur);
+    }
+  }
+
+  let out = '';
+  let cursor = 0;
+  for (let i = 0; i < merged.length; i++) {
+    const [start, end] = merged[i];
+    if (start > cursor) {
+      out += escapeHtml(rawText.slice(cursor, start));
+    }
+    out += '<mark class="search-hl">' + escapeHtml(rawText.slice(start, end)) + '</mark>';
+    cursor = end;
+  }
+  if (cursor < rawText.length) {
+    out += escapeHtml(rawText.slice(cursor));
+  }
+  return out;
+}
+
+/**
  * Formatea siempre la familia entre paréntesis "(FAMILIA)" evitando duplicarlos si ya vienen incluidos.
  * Devuelve "" cuando la familia está vacía.
  */
@@ -810,7 +904,7 @@ function parseSearchWithCodeAndQty(rawText, ignoreQty = false) {
   // Regla 1A: Cantidad + prefijo explícito cod/codigo (+ nombre opcional), ej. "20 cod 295 fierro" o "15 unidades código 295 fierro 1/2"
   if (!ignoreQty) {
     const mQtyExplicitCod = s.match(
-      /^(\d+(?:\.\d+)?(?:\s*[+*×\-]\s*\d+(?:\.\d+)?)*)\s+(?:(?:unidades?|unds?|piezas?|pzas?|bolsas?|rollos?|cajas?|paquetes?|kilos?|kg|mts?|metros?)\s+)?(?:del?\s+)?(?:#?c[oó]d(?:igo)?\.?)\s*([A-Za-z0-9\-]+)(?:\s+(.*))?$/i
+      /^(\d+(?:\.\d+)?(?:\s*[+*×\-]\s*\d+(?:\.\d+)?)*)\s+(?:(?:unidades?|unds?|piezas?|pzas?|bolsas?|rollos?|cajas?|paquetes?|kilos?|kg|mts?|metros?)\s+)?(?:del?\s+)?(?:#c[oó]d(?:igo)?[:.]?\s*|c[oó]d(?:igo)?(?:\s+|[:.]\s*))([A-Za-z0-9\-]+)(?:\s+(.*))?$/i
     );
     if (mQtyExplicitCod) {
       const exprClean = mQtyExplicitCod[1].replace(/×/g, '*').replace(/\s+/g, '');
@@ -856,7 +950,7 @@ function parseSearchWithCodeAndQty(rawText, ignoreQty = false) {
   }
 
   // Regla 1B: Prefijo explícito al inicio ("cod 3106", "código 295 fierro de media", "#cod 295") -> jamás cantidad
-  const mExplicitStart = s.match(/^(?:#?c[oó]d(?:igo)?\.?)\s*([A-Za-z0-9\-]+)(?:\s+(.*))?$/i);
+  const mExplicitStart = s.match(/^(?:#c[oó]d(?:igo)?[:.]?\s*|c[oó]d(?:igo)?(?:\s+|[:.]\s*))([A-Za-z0-9\-]+)(?:\s+(.*))?$/i);
   if (mExplicitStart) {
     const codeTok = mExplicitStart[1].trim();
     const restName = String(mExplicitStart[2] || '').trim();
@@ -873,7 +967,7 @@ function parseSearchWithCodeAndQty(rawText, ignoreQty = false) {
   }
 
   // Regla 1C: Prefijo explícito al final ("fierro 1/2 cod 295" o "15 fierro 1/2 cod 295")
-  const mExplicitEnd = s.match(/^(.+?)\s+(?:#?c[oó]d(?:igo)?\.?)\s*([A-Za-z0-9\-]+)$/i);
+  const mExplicitEnd = s.match(/^(.+?)\s+(?:#c[oó]d(?:igo)?[:.]?\s*|c[oó]d(?:igo)?(?:\s+|[:.]\s*))([A-Za-z0-9\-]+)$/i);
   if (mExplicitEnd) {
     const leftPart = mExplicitEnd[1].trim();
     const codeTok = mExplicitEnd[2].trim();
@@ -3627,6 +3721,8 @@ function renderTable(options = {}) {
             </thead>
             <tbody>`;
 
+    const hlQuery = (!res.isWaitingSearch && state.searchQuery) ? state.searchQuery : '';
+
     res.results.forEach((item, idx) => {
       const acum = state.acumuladoMap[item.c];
       const hasConfirmed = Boolean(acum && Number(acum.n) > 0);
@@ -3645,16 +3741,16 @@ function renderTable(options = {}) {
       const famFmt = formatFamilia(item.f);
       const metaSegments = [];
       if (item.m) {
-        metaSegments.push(`<span class="prod-meta-brand" title="${escapeHtml(item.m)}">${escapeHtml(item.m)}</span>`);
+        metaSegments.push(`<span class="prod-meta-brand" title="${escapeHtml(item.m)}">${highlightSearchMatch(item.m, hlQuery)}</span>`);
       }
       if (famFmt) {
-        metaSegments.push(`<span class="prod-fam-inline" title="${escapeHtml(famFmt)}">${escapeHtml(famFmt)}</span>`);
+        metaSegments.push(`<span class="prod-fam-inline" title="${escapeHtml(famFmt)}">${highlightSearchMatch(famFmt, hlQuery)}</span>`);
       }
       if (item.u) {
         metaSegments.push(`<span class="prod-unit-inline">${escapeHtml(item.u)}</span>`);
       }
       const metaTrailHtml = metaSegments.join('<span class="prod-sep" aria-hidden="true">·</span>');
-      const mobileCodePrefixHtml = `<span class="prod-code-mobile-wrap"><span class="prod-code-mobile">${escapeHtml(item.c)}</span></span>`;
+      const mobileCodePrefixHtml = `<span class="prod-code-mobile-wrap"><span class="prod-code-mobile">${highlightSearchMatch(item.c, hlQuery)}</span></span>`;
 
       const sistText = verStock ? formatStockSistema(item, isSupervisor) : '';
       const latestMeta = (hasConfirmed || pend) ? getLatestCountMetaForCode(item.c, pendingByCode) : null;
@@ -3703,10 +3799,10 @@ function renderTable(options = {}) {
 
       html += `
               <tr data-action="select-row" data-code="${escapeHtml(item.c)}" data-row-idx="${idx}" class="${rowCls}">
-                <td class="td-code-pc" title="${escapeHtml(item.c)}">${escapeHtml(item.c)}</td>
+                <td class="td-code-pc" title="${escapeHtml(item.c)}">${highlightSearchMatch(item.c, hlQuery)}</td>
                 <td>
                   <div class="prod-desc line-clamp-2">
-                    ${isExactRow ? '<span class="exact-star">★</span>' : ''}${escapeHtml(item.d)}
+                    ${isExactRow ? '<span class="exact-star">★</span>' : ''}${highlightSearchMatch(item.d, hlQuery)}
                   </div>
                   <div class="prod-meta">
                     ${statusMicroBadge}

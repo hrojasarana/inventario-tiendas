@@ -1359,6 +1359,7 @@ button:disabled {
 .row-photo-btn--has {
   background: var(--ok-soft);
   color: var(--ok-text);
+  border: 1px solid rgba(22, 163, 74, 0.28);
 }
 
 .row-photo-btn--empty {
@@ -1485,6 +1486,13 @@ button:disabled {
   background: var(--bg-surface);
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+}
+
+.search-hl {
+  background: #FEF08A;
+  color: #0F172A;
+  border-radius: 3px;
+  padding: 0 1px;
 }
 
 .search-clear-btn {
@@ -1963,6 +1971,26 @@ button:disabled {
 }
 
 @media (max-width: 899px) {
+  .top-header {
+    padding-top: max(7px, env(safe-area-inset-top, 0px));
+  }
+
+  .search-dock {
+    order: -1;
+    position: sticky;
+    top: 0;
+    z-index: 12;
+    border-top: none;
+    border-bottom: 1px solid var(--divider);
+    padding: 7px max(10px, env(safe-area-inset-right, 0px)) 7px max(10px, env(safe-area-inset-left, 0px));
+    box-shadow: var(--shadow-xs);
+  }
+
+  #view-conteo,
+  #view-reconteo {
+    padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  }
+
   .cond-chips-grid {
     display: flex;
     flex-wrap: wrap;
