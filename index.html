@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=21">
+  <link rel="stylesheet" href="./styles.css?v=22">
 </head>
 
 <body>
@@ -149,15 +149,26 @@
               <kbd class="kbd-hint">F9</kbd>
             </button>
           </div>
-          <div id="desk-view-switch" class="desk-view-switch no-select" role="group" aria-label="Vista del catálogo">
+          <div id="desk-view-switch" class="desk-view-switch no-select" role="group" aria-label="Vista del catálogo en escritorio">
             <button type="button" data-view-mode="list" class="desk-view-btn is-active" title="Vista lista">☰ Lista</button>
-            <button type="button" data-view-mode="grid2" class="desk-view-btn" title="Cuadrícula de 2 columnas">▦ 2</button>
-            <button type="button" data-view-mode="grid3" class="desk-view-btn" title="Cuadrícula de 3 columnas">▦ 3</button>
+            <button type="button" data-view-mode="grid2" class="desk-view-btn" title="Cuadrícula horizontal de 2 columnas">2</button>
+            <button type="button" data-view-mode="grid3" class="desk-view-btn" title="Cuadrícula de 3 columnas">3</button>
+            <button type="button" data-view-mode="grid4" class="desk-view-btn" title="Cuadrícula compacta de 4 columnas">4</button>
+            <button type="button" data-view-mode="grid6" class="desk-view-btn" title="Cuadrícula compacta de 6 columnas">6</button>
+            <button type="button" data-view-mode="grid8" class="desk-view-btn" title="Cuadrícula ultra-compacta de 8 columnas">8</button>
           </div>
           <button type="button" id="btn-queue-pill" title="Conteos guardados en cola local pendientes de confirmar"
             class="queue-inline-badge tabular-nums hidden">
             ⏳ 0 en cola
           </button>
+        </div>
+
+        <div id="mobile-view-bar" class="mobile-view-bar no-select">
+          <div id="mobile-view-switch" class="mobile-view-switch" role="group" aria-label="Vista del catálogo en celular">
+            <button type="button" data-mob-view="tarjeta" class="mobile-view-btn is-active" title="Vista tarjeta compacta">☰ Tarjeta</button>
+            <button type="button" data-mob-view="grid2" class="mobile-view-btn" title="Cuadrícula de 2 columnas">▦ 2</button>
+            <button type="button" data-mob-view="ficha" class="mobile-view-btn" title="Vista ficha grande">▣ Ficha</button>
+          </div>
         </div>
       </div>
     </div>
@@ -721,9 +732,17 @@
 
       <p id="informe-queue-warn" class="alert-box alert-warn hidden"></p>
 
-      <!-- Filtros: Período (Fecha / Bloque completo) y Alcance (Tienda / Mis tomas) -->
+      <!-- Filtros: Modo fecha (Un día / Rango), Período, Alcance (Tienda / Mis tomas) -->
       <div class="report-filters-box">
         <div class="report-filter-row">
+          <span class="field-label">Consulta</span>
+          <div id="informe-modo-fecha-chips" class="segmented-control report-seg" role="group" aria-label="Modo de fecha del reporte">
+            <button type="button" data-modo-fecha="dia" class="filter-chip is-active">Un día (actual)</button>
+            <button type="button" data-modo-fecha="rango" class="filter-chip">Rango de fechas</button>
+          </div>
+        </div>
+
+        <div id="informe-periodo-row" class="report-filter-row">
           <span class="field-label">Período</span>
           <div id="informe-periodo-chips" class="segmented-control report-seg" role="group">
             <button type="button" data-periodo="FECHA" class="filter-chip is-active">Fecha del día</button>
@@ -734,6 +753,20 @@
         <div id="informe-fecha-row" class="report-date-row">
           <input id="informe-fecha-input" type="date" class="input-control tabular-nums">
           <button type="button" id="btn-informe-hoy" class="tonal-action-btn">Hoy</button>
+        </div>
+
+        <div id="informe-rango-box" class="report-range-box hidden">
+          <div class="report-range-inputs">
+            <label class="report-range-field" for="rpt-fecha-desde">
+              <span class="report-range-lbl">Desde</span>
+              <input id="rpt-fecha-desde" type="date" class="input-control tabular-nums">
+            </label>
+            <label class="report-range-field" for="rpt-fecha-hasta">
+              <span class="report-range-lbl">Hasta</span>
+              <input id="rpt-fecha-hasta" type="date" class="input-control tabular-nums">
+            </label>
+          </div>
+          <p id="rpt-rango-error" class="alert-box alert-error hidden" style="margin:0;">La fecha "Desde" no puede ser mayor que "Hasta".</p>
         </div>
 
         <div class="report-filter-row">
@@ -899,7 +932,7 @@
     </div>
   </div>
 
-  <script src="./app.js?v=21"></script>
+  <script src="./app.js?v=22"></script>
 </body>
 
 </html>
