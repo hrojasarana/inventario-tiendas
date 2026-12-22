@@ -4022,36 +4022,56 @@ function renderTable(options = {}) {
           : '');
 
       const sistMobileTxt = verStock ? (Number.isFinite(sysNum) ? formatQty(sysNum) : sistText) : '';
-      let mcbRightContent = '';
+
+      // Zona superior - fila 2 móvil: ✓ + código pill + precio pill + tomas/hora
+      const mobileRow2Html = `
+        <div class="mobile-row-2">
+          ${statusMicroBadge}
+          ${mobileCodePrefixHtml}
+          ${mobilePricePillHtml}
+          ${subTomasTimeHtml ? `<span class="mcb-time">${subTomasTimeHtml}</span>` : ''}
+        </div>`;
+
+      // Zona inferior (franja 100% ancho de tarjeta móvil)
+      let mcbLeftHtml = '';
+      let mcbRightHtml = '';
+      let mcbMinimalPending = false;
       if (hasConfirmed) {
         const pendAddHtml = pend
-          ? `<span class="cont-val-pend${pend.hasError ? ' cont-val-err' : ''}" style="font-size:10.5px;">${pend.hasError ? '⚠' : '⏳'}+${escapeHtml(formatQty(pend.t))}</span>`
+          ? `<span class="mcb-pend-pill${pend.hasError ? ' cont-val-err' : ''}">${pend.hasError ? '⚠' : '⏳'}+${escapeHtml(formatQty(pend.t))}</span>`
           : '';
+        mcbLeftHtml = `<div class="mcb-cont-pill"><span class="mcb-cont-lbl">CONT.</span><span class="mcb-cont-num">${escapeHtml(formatQty(acum.t))}</span></div>${pendAddHtml}`;
         if (verStock) {
-          mcbRightContent = `<span class="mcb-cont">${escapeHtml(formatQty(acum.t))}</span>${pendAddHtml}<span class="mcb-sist">Sist. ${escapeHtml(sistMobileTxt)}</span>${diffInfo && diffInfo.level !== 'neutral' ? `<span class="diff-badge diff-badge--${diffInfo.level}" title="${escapeHtml(diffInfo.tooltip)}">${escapeHtml(diffInfo.label)}</span>` : ''}`;
+          mcbRightHtml = `<span class="mcb-sist">Sist. ${escapeHtml(sistMobileTxt)}</span>${diffInfo && diffInfo.level !== 'neutral' ? `<span class="diff-badge diff-badge--${diffInfo.level}" title="${escapeHtml(diffInfo.tooltip)}">${escapeHtml(diffInfo.label)}</span>` : ''}`;
         } else {
-          mcbRightContent = `<span class="mcb-cont mcb-cont--simple">${escapeHtml(formatQty(acum.t))}</span>${pendAddHtml}<span class="mcb-ok-check" aria-hidden="true">✓</span>`;
+          mcbRightHtml = '<span class="mcb-ok-check" aria-hidden="true">✓</span>';
         }
       } else if (pend) {
         const pendIcon = pend.hasError ? '⚠' : '⏳';
         const errCls = pend.hasError ? ' cont-val-err' : '';
-        mcbRightContent = `<span class="cont-val-pend${errCls}">${pendIcon}${escapeHtml(formatQty(pend.t))}</span>${verStock ? `<span class="mcb-sist">Sist. ${escapeHtml(sistMobileTxt)}</span>${diffInfo && diffInfo.level !== 'neutral' ? `<span class="diff-badge diff-badge--${diffInfo.level}" title="${escapeHtml(diffInfo.tooltip)}">${escapeHtml(diffInfo.label)}</span>` : ''}` : ''}`;
-      } else if (verStock && Number.isFinite(sysNum)) {
-        mcbRightContent = `<span class="mcb-sist">Sist. ${escapeHtml(sistMobileTxt)}</span>`;
+        mcbLeftHtml = `<span class="mcb-pend-pill${errCls}">${pendIcon}${escapeHtml(formatQty(pend.t))}</span>`;
+        if (verStock) {
+          mcbRightHtml = `<span class="mcb-sist mcb-sist--pending">Sist. ${escapeHtml(sistMobileTxt)}</span>${diffInfo && diffInfo.level !== 'neutral' ? `<span class="diff-badge diff-badge--${diffInfo.level}" title="${escapeHtml(diffInfo.tooltip)}">${escapeHtml(diffInfo.label)}</span>` : ''}`;
+        }
+      } else {
+        mcbMinimalPending = true;
+        if (verStock && Number.isFinite(sysNum)) {
+          mcbLeftHtml = `<span class="mcb-sist mcb-sist--pending">Sist. ${escapeHtml(sistMobileTxt)}</span>`;
+        }
       }
 
-      const mobileCardBottomHtml = `
-        <div class="mobile-card-bottom">
-          <div class="mcb-left">
-            ${mobilePricePillHtml}
-            ${subTomasTimeHtml ? `<span class="mcb-time">${subTomasTimeHtml}</span>` : ''}
-          </div>
+      const showMobileBottom = Boolean(mcbLeftHtml || mcbRightHtml || quickSaveHtml || mcbPhotoBtnHtml);
+      const mobileCardBottomHtml = showMobileBottom
+        ? `
+        <div class="mobile-card-bottom${mcbMinimalPending ? ' is-minimal-pending' : ''}">
+          <div class="mcb-left">${mcbLeftHtml}</div>
           <div class="mcb-right">
             ${quickSaveHtml}
-            ${mcbRightContent}
+            ${mcbRightHtml}
             ${mcbPhotoBtnHtml}
           </div>
-        </div>`;
+        </div>`
+        : '';
 
       html += `
               <tr data-action="select-row" data-code="${escapeHtml(item.c)}" data-row-idx="${idx}" class="${rowCls}">
@@ -4063,16 +4083,16 @@ function renderTable(options = {}) {
                       <div class="prod-desc line-clamp-2">
                         ${isExactRow ? '<span class="exact-star">★</span>' : ''}${highlightSearchMatch(item.d, hlQuery)}
                       </div>
+                      ${mobileRow2Html}
                       <div class="prod-meta">
-                        ${statusMicroBadge}
-                        ${mobileCodePrefixHtml}
+                        ${statusMicroBadge ? `<span class="pc-only-meta-item">${statusMicroBadge}</span>` : ''}
                         ${metaTrailHtml}
                         ${item.a === 0 ? '<span class="micro-tag micro-tag-inact">INACT</span>' : ''}
                         ${item.st === 0 ? '<span class="micro-tag micro-tag-maestro">M</span>' : ''}
                       </div>
-                      ${mobileCardBottomHtml}
                     </div>
                   </div>
+                  ${mobileCardBottomHtml}
                 </td>
                 <td class="td-precio-pc">${priceText ? escapeHtml(priceText) : '<span class="td-precio-empty">—</span>'}</td>
                 ${verStock ? `<td class="td-sist">${escapeHtml(sistText)}</td>` : ''}
