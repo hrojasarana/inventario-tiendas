@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=18">
+  <link rel="stylesheet" href="./styles.css?v=19">
 </head>
 
 <body>
@@ -779,6 +779,18 @@
               <strong id="kpi-anulados" class="report-kpi-val tabular-nums">0</strong>
             </div>
           </div>
+          <div id="informe-kpi-pv-row" class="report-kpi-pv-row hidden">
+            <div class="report-kpi-item report-kpi-item--pv">
+              <span class="report-kpi-label">Valorizado P.V. Ref.</span>
+              <strong id="kpi-valorizado-pv" class="report-kpi-val tabular-nums">S/ 0.00</strong>
+              <span id="kpi-valorizado-pv-sub" class="report-kpi-sub">0 prod.</span>
+            </div>
+            <div id="kpi-sin-precio-card" class="report-kpi-item report-kpi-item--sinpr">
+              <span class="report-kpi-label">Sin precio</span>
+              <strong id="kpi-sin-precio" class="report-kpi-val tabular-nums">0 prod.</strong>
+              <span id="kpi-sin-precio-sub" class="report-kpi-sub">0 und.</span>
+            </div>
+          </div>
           <div id="kpi-condiciones-extra" class="report-cond-extra hidden"></div>
           <div id="kpi-participantes" class="report-participants"></div>
         </div>
@@ -786,12 +798,13 @@
 
       <p id="informe-error" class="alert-box alert-error hidden"></p>
 
-      <!-- Selector de 3 informes: 1. Compacto, 2. Consolidado con Foto, 3. Catálogo Móvil / Fichas -->
+      <!-- Selector de 4 informes: 1. Compacto, 2. Consolidado con Foto, 3. Catálogo Móvil / Fichas, 4. Sin Precio -->
       <div id="informe-tipo-tabs" class="segmented-control report-tipo-tabs" role="tablist">
         <button type="button" data-tipo-informe="compacto" class="filter-chip">1. Compacto</button>
         <button type="button" data-tipo-informe="consolidado" class="filter-chip is-active">2. Consolidado c/
           Foto</button>
         <button type="button" data-tipo-informe="catalogo" class="filter-chip">3. Catálogo / Fichas</button>
+        <button type="button" data-tipo-informe="sin_precio" class="filter-chip">4. Sin Precio</button>
       </div>
 
       <!-- Acciones según tipo de informe -->
@@ -834,6 +847,28 @@
           ⬇ Descargar HTML (WhatsApp)
         </button>
       </div>
+
+      <div id="informe-actions-sin-precio" class="report-export-actions hidden">
+        <div class="sin-precio-scope-box">
+          <span class="field-label">Alcance de pendientes de valorar</span>
+          <div id="sin-precio-alcance-chips" class="segmented-control report-seg" role="group">
+            <button type="button" data-alcance-sp="contados" class="filter-chip is-active">Solo contados en el reporte</button>
+            <button type="button" data-alcance-sp="catalogo" class="filter-chip">Todo el catálogo de la tienda</button>
+          </div>
+          <p id="sin-precio-scope-hint" class="field-hint" style="margin:2px 0 0;">Incluye foto, físico y columna en blanco para completar precios a mano o en Maestro.</p>
+        </div>
+        <button type="button" id="btn-export-sin-precio-pdf" class="btn-report-export btn-report-sinpr">
+          🖨 PDF / Vista imprimible (A4 vertical)
+        </button>
+        <div class="report-export-row-2">
+          <button type="button" id="btn-export-sin-precio-xlsx" class="btn-report-export btn-report-xlsx">
+            📥 Excel (.xlsx)
+          </button>
+          <button type="button" id="btn-export-sin-precio-csv" class="btn-report-export btn-report-csv">
+            📄 CSV (Maestro)
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -859,7 +894,7 @@
     </div>
   </div>
 
-  <script src="./app.js?v=18"></script>
+  <script src="./app.js?v=19"></script>
 </body>
 
 </html>

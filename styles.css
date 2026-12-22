@@ -1594,6 +1594,118 @@ button:disabled {
   box-shadow: 0 1px 4px rgba(153, 27, 27, 0.25);
 }
 
+/* Chip de filtro rápido "S/ ? X sin precio" en Ya contados */
+.noprice-filter-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  font-size: 10px;
+  font-weight: 800;
+  color: #92400E;
+  background: #FEF3C7;
+  border: 1px solid #F59E0B;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: transform 0.1s ease, background-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.noprice-filter-chip:hover {
+  background: #FDE68A;
+}
+
+.noprice-filter-chip.is-active {
+  background: #B45309;
+  color: #FFFFFF;
+  border-color: #B45309;
+  box-shadow: 0 1px 4px rgba(180, 83, 9, 0.28);
+}
+
+/* Barra compacta de filtro por usuario / dispositivo (exclusiva de Ya contados) */
+.counted-actor-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 2px 2px 0;
+}
+
+.counted-actor-select {
+  height: 26px;
+  max-width: 100%;
+  min-width: 168px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  background: #FFFFFF;
+  color: #0F172A;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.counted-actor-select:focus {
+  outline: none;
+  border-color: #2563EB;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+}
+
+.counted-actor-summary {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  background: #EFF6FF;
+  border: 1px solid #BFDBFE;
+  color: #1E40AF;
+  font-size: 10px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Micro-badge de aporte parcial (cuando 2+ usuarios/equipos contaron el mismo producto y hay filtro activo) */
+.actor-partial-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #1E3A8A;
+  background: rgba(239, 246, 255, 0.96);
+  border: 1px solid rgba(30, 64, 175, 0.28);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.actor-partial-badge.is-mine {
+  color: #065F46;
+  background: rgba(236, 253, 245, 0.96);
+  border-color: rgba(5, 150, 105, 0.34);
+}
+
+@media (max-width: 899px) {
+  .results-meta-bar {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .results-meta-right {
+    flex-wrap: wrap;
+  }
+  .counted-actor-select {
+    flex: 1 1 180px;
+    height: 28px;
+    font-size: 11.5px;
+  }
+}
+
 /* Contenedor flex interno de PRODUCTO en PC para miniatura 40x40 opcional */
 .prod-cell-flex {
   display: block;
@@ -4342,6 +4454,58 @@ button:disabled {
   color: var(--ok);
 }
 
+.report-kpi-pv-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.report-kpi-item--pv {
+  background: #EFF6FF;
+  border-color: #BFDBFE;
+}
+
+.report-kpi-item--pv .report-kpi-val {
+  color: #1E3A8A;
+}
+
+.report-kpi-item--sinpr.has-pending {
+  background: #FFFBEB;
+  border-color: #F59E0B;
+}
+
+.report-kpi-item--sinpr.has-pending .report-kpi-val {
+  color: #B45309;
+}
+
+.report-kpi-sub {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.report-kpi-item--sinpr.has-pending .report-kpi-sub {
+  color: #92400E;
+}
+
+.sin-precio-scope-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: #FFFBEB;
+  border: 1px solid #FCD34D;
+  border-radius: 10px;
+  padding: 8px;
+}
+
+.btn-report-sinpr {
+  background: #B45309;
+  color: #FFFFFF;
+  box-shadow: 0 2px 0 #78350F;
+}
+
 .report-participants {
   margin-top: 8px;
   padding-top: 7px;
@@ -4416,11 +4580,20 @@ button:disabled {
 
 .report-tipo-tabs {
   width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
 }
 
 .report-tipo-tabs .filter-chip {
-  font-size: 11px;
-  padding: 0 6px;
+  font-size: 10.5px;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .report-tipo-tabs {
+    grid-template-columns: repeat(2, 1fr);
+  }
 }
 
 .report-export-row-2 {

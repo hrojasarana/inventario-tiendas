@@ -78,6 +78,7 @@ const state = {
   acumuladoMap: {},
   // Últimas 5 tomas activas del bloque/almacén devueltas por resumen_bloque
   ultimosBloque: [],
+  actoresBloque: { usuarios: [], dispositivos: [] },
   recentCollapsed: false,
 
   zonas: [...CONFIG.DEFAULT_ZONAS],
@@ -86,6 +87,8 @@ const state = {
   activeTab: 'conteo', // 'conteo' | 'reconteo'
   activeFilter: 'todos', // 'todos' | 'pendientes' | 'contados'
   filterOnlyCrit: false, // filtro rápido "⚠ X revisar" en Ya contados (solo si ver_stock === true)
+  filterOnlyNoPrice: false, // chip rápido "S/ ? X sin precio" en Ya contados
+  filterCountedActor: '', // '' | 'USER:<usuario>' | 'DEV:<device_id>'
 
   // Estado de búsqueda y navegación por teclado en tabla principal
   searchRaw: '',
@@ -129,12 +132,13 @@ const state = {
   logRequestSeq: 0,
   modalLogRequestSeq: 0,
 
-  // Estado del modal Informe del Día (v13: 3 informes)
+  // Estado del modal Informe del Día (v19: 4 informes)
   informe: {
-    tipo: 'consolidado', // 'compacto' | 'consolidado' | 'catalogo'
+    tipo: 'consolidado', // 'compacto' | 'consolidado' | 'catalogo' | 'sin_precio'
     periodo: 'FECHA', // 'FECHA' | 'BLOQUE_COMPLETO'
     fecha: '',
     alcance: 'TIENDA', // 'TIENDA' | 'MI_TURNO'
+    alcanceSinPrecio: 'contados', // 'contados' | 'catalogo'
     almacen: '',
     loading: false,
     exporting: false,
@@ -1311,6 +1315,247 @@ function getLatestCountMetaForCode(cod, pendingByCode) {
 }
 
 /**
+function formatCurrencyPv(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '—';
+  const rounded = roundNum(n, 2);
+  const fixed = Math.abs(rounded).toFixed(2);
+  const parts = fixed.split('.');
+  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return (rounded < 0 ? '-S/ ' : 'S/ ') + parts.join('.');
+}
+
+function normalizeActoresBloque(rawActores) {
+  const out = { usuarios: [], dispositivos: [] };
+  if (!rawActores || typeof rawActores !== 'object') return out;
+  if (Array.isArray(rawActores.usuarios)) {
+    out.usuarios = rawActores.usuarios
+      .filter((u) => u && String(u.nombre || '').trim())
+      .map((u) => ({
+        nombre: String(u.nombre).trim(),
+        productos: Math.max(0, Number(u.productos) || 0),
+        tomas: Math.max(0, Number(u.tomas) || 0),
+        unidades: roundNum(Number(u.unidades) || 0, 4)
+      }));
+  }
+  if (Array.isArray(rawActores.dispositivos)) {
+    out.dispositivos = rawActores.dispositivos
+      .filter((d) => d && String(d.id || '').trim())
+      .map((d) => ({
+        id: String(d.id).trim(),
+        alias: String(d.alias || d.id).trim(),
+        productos: Math.max(0, Number(d.productos) || 0),
+        tomas: Math.max(0, Number(d.tomas) || 0),
+        unidades: roundNum(Number(d.unidades) || 0, 4)
+      }));
+  }
+  return out;
+}
+
+function deriveActoresFromAccumulado(acumMap) {
+  const users = {};
+  const devs = {};
+  if (!acumMap || typeof acumMap !== 'object') return { usuarios: [], dispositivos: [] };
+  Object.keys(acumMap).forEach((cod) => {
+    const e = acumMap[cod];
+    if (!e || typeof e !== 'object') return;
+    if (e.usr && typeof e.usr === 'object') {
+      Object.keys(e.usr).forEach((u) => {
+        const qty = Number(e.usr[u]) || 0;
+        if (!u) return;
+        if (!users[u]) users[u] = { nombre: u, productos: 0, tomas: 0, unidades: 0 };
+        users[u].productos += 1;
+        users[u].tomas += 1;
+        users[u].unidades = roundNum(users[u].unidades + qty, 4);
+      });
+    }
+    if (e.dev && typeof e.dev === 'object') {
+      Object.keys(e.dev).forEach((d) => {
+        const qty = Number(e.dev[d]) || 0;
+        if (!d) return;
+        if (!devs[d]) devs[d] = { id: d, alias: d, productos: 0, tomas: 0, unidades: 0 };
+        devs[d].productos += 1;
+        devs[d].tomas += 1;
+        devs[d].unidades = roundNum(devs[d].unidades + qty, 4);
+      });
+    }
+  });
+  return {
+    usuarios: Object.values(users).sort((a, b) => (b.productos - a.productos) || a.nombre.localeCompare(b.nombre)),
+    dispositivos: Object.values(devs).sort((a, b) => (b.productos - a.productos) || a.alias.localeCompare(b.alias))
+  };
+}
+
+function parseCountedActorFilter(filterVal) {
+  const raw = String(filterVal || '').trim();
+  if (!raw) return null;
+  if (raw.startsWith('USER:')) {
+    const val = raw.slice(5).trim();
+    return val ? { type: 'USER', key: val, norm: val.toLowerCase() } : null;
+  }
+  if (raw.startsWith('DEV:')) {
+    const val = raw.slice(4).trim();
+    return val ? { type: 'DEV', key: val, norm: val.toLowerCase() } : null;
+  }
+  return null;
+}
+
+/**
+ * Calcula el aporte de un usuario o dispositivo específico a un producto (incluyendo inv_ia_tx_queue)
+ * y determina si fue contado por 2 o más actores (isPartial = true) para evitar falsos DIF. negativos.
+ */
+function getActorContributionForCode(cod, parsedActor, pendingByCode) {
+  const serverEntry = state.acumuladoMap[cod] || null;
+  const pend = pendingByCode ? (pendingByCode[cod] || null) : null;
+  const totalConfirmed = serverEntry ? (Number(serverEntry.t) || 0) : 0;
+  const totalPending = pend ? (Number(pend.t) || 0) : 0;
+  const totalAlmacen = roundNum(totalConfirmed + totalPending, 4);
+
+  if (!parsedActor) {
+    return { active: false, hasContribution: totalAlmacen > 0 || Boolean(serverEntry), qty: totalAlmacen, isMine: false, isPartial: false, totalAlmacen, actorCount: 0, hasLocalMatch: Boolean(pend) };
+  }
+
+  const myUserNorm = String((state.session && state.session.usuario) || '').trim().toLowerCase();
+  const myDevNorm = String(state.deviceId || '').trim().toLowerCase();
+  const isMine = parsedActor.type === 'USER'
+    ? (Boolean(myUserNorm) && parsedActor.norm === myUserNorm)
+    : (Boolean(myDevNorm) && parsedActor.norm === myDevNorm);
+
+  let matchedQty = 0;
+  let hasServerMatch = false;
+  let hasLocalMatch = false;
+  const actorSet = new Set();
+
+  if (parsedActor.type === 'USER') {
+    if (serverEntry && serverEntry.usr && typeof serverEntry.usr === 'object') {
+      Object.keys(serverEntry.usr).forEach((u) => {
+        const uNorm = String(u || '').trim().toLowerCase();
+        if (!uNorm) return;
+        actorSet.add(uNorm);
+        if (uNorm === parsedActor.norm) {
+          matchedQty = roundNum(matchedQty + (Number(serverEntry.usr[u]) || 0), 4);
+          hasServerMatch = true;
+        }
+      });
+    } else if (serverEntry && serverEntry.u) {
+      const uNorm = String(serverEntry.u || '').trim().toLowerCase();
+      if (uNorm) {
+        actorSet.add(uNorm);
+        if (Number(serverEntry.n) === 1 && uNorm === parsedActor.norm) {
+          matchedQty = roundNum(matchedQty + totalConfirmed, 4);
+          hasServerMatch = true;
+        }
+      }
+    }
+    if (pend && Array.isArray(pend.items)) {
+      pend.items.forEach((tx) => {
+        const txUser = String(tx.usuario || (state.session && state.session.usuario) || '').trim().toLowerCase();
+        if (!txUser) return;
+        actorSet.add(txUser);
+        if (txUser === parsedActor.norm) {
+          matchedQty = roundNum(matchedQty + (Number(tx.cantidad) || 0), 4);
+          hasLocalMatch = true;
+        }
+      });
+    }
+  } else {
+    if (serverEntry && serverEntry.dev && typeof serverEntry.dev === 'object') {
+      Object.keys(serverEntry.dev).forEach((d) => {
+        const dNorm = String(d || '').trim().toLowerCase();
+        if (!dNorm) return;
+        actorSet.add(dNorm);
+        if (dNorm === parsedActor.norm) {
+          matchedQty = roundNum(matchedQty + (Number(serverEntry.dev[d]) || 0), 4);
+          hasServerMatch = true;
+        }
+      });
+    }
+    if (pend && Array.isArray(pend.items)) {
+      pend.items.forEach((tx) => {
+        const txDev = String(tx.device_id || state.deviceId || '').trim().toLowerCase();
+        if (!txDev) return;
+        actorSet.add(txDev);
+        if (txDev === parsedActor.norm) {
+          matchedQty = roundNum(matchedQty + (Number(tx.cantidad) || 0), 4);
+          hasLocalMatch = true;
+        }
+      });
+    }
+  }
+
+  const hasContribution = hasServerMatch || hasLocalMatch;
+  const actorCount = actorSet.size;
+  const isPartial = hasContribution && (actorCount >= 2 || totalAlmacen > matchedQty + 0.0001);
+
+  return {
+    active: true,
+    hasContribution,
+    qty: roundNum(matchedQty, 4),
+    isMine,
+    isPartial,
+    totalAlmacen,
+    actorCount,
+    hasLocalMatch
+  };
+}
+
+function buildCountedActorSelectHtml(actorSummary, parsedActor) {
+  const myUser = String((state.session && state.session.usuario) || '').trim();
+  const myUserNorm = myUser.toLowerCase();
+  const myDevId = String(state.deviceId || '').trim();
+  const myDevNorm = myDevId.toLowerCase();
+  const myDevAlias = String(state.deviceAlias || state.deviceId || 'Equipo').trim();
+  const currentVal = String(state.filterCountedActor || '');
+
+  const actoresSrc = (state.actoresBloque && (state.actoresBloque.usuarios.length > 0 || state.actoresBloque.dispositivos.length > 0))
+    ? state.actoresBloque
+    : deriveActoresFromAccumulado(state.acumuladoMap);
+
+  const otherUsers = (actoresSrc.usuarios || []).filter((u) => u.nombre.toLowerCase() !== myUserNorm);
+  const allDevs = actoresSrc.dispositivos || [];
+
+  const opt = (val, label) => `<option value="${escapeHtml(val)}"${currentVal === val ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+
+  let optionsHtml = opt('', 'Todo el almacén');
+  if (myUser) {
+    optionsHtml += opt(`USER:${myUser}`, `Solo lo mío (${myUser})`);
+  }
+  if (myDevId) {
+    optionsHtml += opt(`DEV:${myDevId}`, `Solo este equipo (${myDevAlias})`);
+  }
+
+  if (otherUsers.length > 0) {
+    optionsHtml += '<optgroup label="Otros usuarios">';
+    otherUsers.forEach((u) => {
+      optionsHtml += opt(`USER:${u.nombre}`, `${u.nombre} · ${u.productos} prod.`);
+    });
+    optionsHtml += '</optgroup>';
+  }
+
+  if (allDevs.length > 0) {
+    optionsHtml += '<optgroup label="Dispositivos del bloque">';
+    allDevs.forEach((d) => {
+      const isThis = myDevNorm && d.id.toLowerCase() === myDevNorm;
+      const devLabel = d.alias && d.alias !== d.id ? d.alias : d.id;
+      optionsHtml += opt(`DEV:${d.id}`, `${devLabel}${isThis ? ' (este)' : ''} · ${d.productos} prod.`);
+    });
+    optionsHtml += '</optgroup>';
+  }
+
+  const summaryHtml = (parsedActor && actorSummary)
+    ? `<span class="counted-actor-summary">${actorSummary.productos} prod. · ${escapeHtml(formatQty(actorSummary.unidades))} und. aportadas</span>`
+    : '';
+
+  return `
+    <div class="counted-actor-bar">
+      <select id="filter-counted-actor" class="counted-actor-select" aria-label="Filtrar Ya contados por usuario o dispositivo">
+        ${optionsHtml}
+      </select>
+      ${summaryHtml}
+    </div>`;
+}
+
+/**
  * Escaneo unificado en una sola pasada sobre state.catalogo:
  * Calcula simultáneamente los contadores confirmados (Todos / Pendientes / Ya contados)
  * y los resultados filtrados de la vista actual.
@@ -1322,12 +1567,17 @@ function queryCatalogView() {
   const query = state.searchQuery.trim();
   const exactCode = state.searchExactCode;
   const verStock = Boolean(state.session && state.session.ver_stock === true);
-  const pendingMapForCrit = (verStock && filterMode === 'contados') ? getPendingByCode() : null;
+  const parsedActor = filterMode === 'contados' ? parseCountedActorFilter(state.filterCountedActor) : null;
+  const pendingMapForCounted = filterMode === 'contados' ? getPendingByCode() : null;
   const onlyCritActive = Boolean(verStock && filterMode === 'contados' && state.filterOnlyCrit);
+  const onlyNoPriceActive = Boolean(filterMode === 'contados' && state.filterOnlyNoPrice);
 
   let todos = 0;
   let contados = 0;
   let critCount = 0;
+  let noPriceCount = 0;
+  let actorProductos = 0;
+  let actorUnidades = 0;
 
   const priorityItem = exactCode ? findCatalogItemByCode(exactCode, true) : null;
   const hasSearch = Boolean(query || priorityItem);
@@ -1350,30 +1600,51 @@ function queryCatalogView() {
     const inFam = fam === 'TODAS' || it.f === fam;
     const serverEntry = state.acumuladoMap[it.c];
     const hasConfirmed = Boolean(serverEntry && Number(serverEntry.n) > 0);
+    const activePrice = filterMode === 'contados' ? getItemActivePrice(it) : null;
+    const isNoPrice = filterMode === 'contados' && !(activePrice !== null && activePrice > 0);
 
     // 1. Contadores del segmented control (solo confirmados por servidor)
     let isCritConfirmed = false;
+    let actorContrib = null;
+    if (filterMode === 'contados' && parsedActor) {
+      actorContrib = getActorContributionForCode(it.c, parsedActor, pendingMapForCounted);
+    }
+
     if (inLevel && inFam) {
       todos++;
       if (hasConfirmed) {
         contados++;
-        if (pendingMapForCrit) {
-          const pendIt = pendingMapForCrit[it.c] || null;
-          const totalCont = pendIt ? roundNum(Number(serverEntry.t) + Number(pendIt.t), 4) : Number(serverEntry.t);
-          const sysStock = getNumericSystemStock(it);
-          const activePrice = getItemActivePrice(it) || 0;
-          isCritConfirmed = classifyCountDiff(totalCont, sysStock, activePrice).level === 'crit';
-          if (isCritConfirmed) critCount++;
+        if (filterMode === 'contados') {
+          if (isNoPrice) noPriceCount++;
+          if (verStock && pendingMapForCounted) {
+            const pendIt = pendingMapForCounted[it.c] || null;
+            const totalCont = pendIt ? roundNum(Number(serverEntry.t) + Number(pendIt.t), 4) : Number(serverEntry.t);
+            const sysStock = getNumericSystemStock(it);
+            isCritConfirmed = classifyCountDiff(totalCont, sysStock, activePrice || 0).level === 'crit';
+            if (isCritConfirmed) critCount++;
+          }
         }
       }
     }
 
     if (isTodosWaitingSearch) continue;
 
-    // 2. Filtro rápido Todos / Pendientes / Ya contados (+ chip opcional "⚠ X revisar")
-    if (filterMode === 'contados' && !hasConfirmed) continue;
+    // 2. Filtro rápido Todos / Pendientes / Ya contados (+ filtro usuario/equipo + chips críticos / sin precio)
+    if (filterMode === 'contados') {
+      if (parsedActor) {
+        // Incluye confirmados donde aportó este actor Y tomas locales pendientes coincidentes en inv_ia_tx_queue
+        if (!actorContrib || !actorContrib.hasContribution) continue;
+        if (inLevel && inFam) {
+          actorProductos++;
+          actorUnidades = roundNum(actorUnidades + actorContrib.qty, 4);
+        }
+      } else if (!hasConfirmed) {
+        continue;
+      }
+      if (onlyCritActive && !isCritConfirmed) continue;
+      if (onlyNoPriceActive && !isNoPrice) continue;
+    }
     if (filterMode === 'pendientes' && hasConfirmed) continue;
-    if (onlyCritActive && !isCritConfirmed) continue;
 
     // 3. Sin texto de búsqueda (solo para Pendientes y Ya contados)
     if (!hasSearch) {
@@ -1416,6 +1687,8 @@ function queryCatalogView() {
   };
   state.lastFilterCounts = counts;
 
+  const actorSummary = parsedActor ? { productos: actorProductos, unidades: roundNum(actorUnidades, 4) } : null;
+
   if (isTodosWaitingSearch) {
     return {
       results: [],
@@ -1425,13 +1698,16 @@ function queryCatalogView() {
       topExact: false,
       isWaitingSearch: true,
       critCount: 0,
+      noPriceCount: 0,
+      actorSummary: null,
+      parsedActor: null,
       counts
     };
   }
 
   if (!hasSearch) {
     if (filterMode === 'contados' && plainList.length > 1) {
-      const pendingMapForSort = pendingMapForCrit || getPendingByCode();
+      const pendingMapForSort = pendingMapForCounted || getPendingByCode();
       plainList.sort((a, b) => {
         const bMs = getLatestCountMetaForCode(b.c, pendingMapForSort).maxMs;
         const aMs = getLatestCountMetaForCode(a.c, pendingMapForSort).maxMs;
@@ -1447,6 +1723,9 @@ function queryCatalogView() {
       topExact: false,
       isWaitingSearch: false,
       critCount,
+      noPriceCount,
+      actorSummary,
+      parsedActor,
       counts
     };
   }
@@ -1455,7 +1734,7 @@ function queryCatalogView() {
   const pool = useRelaxed ? relaxedPool : strictPool;
 
   if (filterMode === 'contados') {
-    const pendingMapForSort = getPendingByCode();
+    const pendingMapForSort = pendingMapForCounted || getPendingByCode();
     pool.sort((a, b) => {
       const aPrio = Boolean(priorityItem && a.item.c === priorityItem.c);
       const bPrio = Boolean(priorityItem && b.item.c === priorityItem.c);
@@ -1484,6 +1763,9 @@ function queryCatalogView() {
     topExact,
     isWaitingSearch: false,
     critCount,
+    noPriceCount,
+    actorSummary,
+    parsedActor,
     counts
   };
 }
@@ -1941,8 +2223,21 @@ async function persistAcumuladoCache() {
     id_bloque: state.session.bloque_activo ? state.session.bloque_activo.id_bloque : '',
     acumulado_map: state.acumuladoMap,
     ultimos: state.ultimosBloque,
+    actores: state.actoresBloque,
     updatedAt: Date.now()
   });
+}
+
+function resolveCachedActores(cachedAcum, sessionObj) {
+  if (
+    cachedAcum &&
+    cachedAcum.actores &&
+    typeof cachedAcum.actores === 'object' &&
+    (!sessionObj || !cachedAcum.almacen || cachedAcum.almacen === sessionObj.almacen)
+  ) {
+    return normalizeActoresBloque(cachedAcum.actores);
+  }
+  return { usuarios: [], dispositivos: [] };
 }
 
 function resolveCachedAcumuladoMap(cachedAcum, cachedCatalog, sessionObj) {
@@ -2013,7 +2308,7 @@ function normalizeServerMap(rawMap) {
       ? String(entry.z || '')
       : (Array.isArray(entry.ubicaciones) ? entry.ubicaciones.join(', ') : '');
     const tsVal = entry.ts !== undefined ? String(entry.ts || '').trim() : '';
-    map[cod] = {
+    const normEntry = {
       t: roundNum(tVal, 4),
       n: Math.max(1, Math.round(nVal)),
       u: String(entry.u || '').trim(),
@@ -2021,6 +2316,25 @@ function normalizeServerMap(rawMap) {
       ts: tsVal,
       tsMs: parsePeruTimestampMs(tsVal)
     };
+    if (entry.usr && typeof entry.usr === 'object') {
+      const usrMap = {};
+      Object.keys(entry.usr).forEach((k) => {
+        const key = String(k || '').trim();
+        const v = Number(entry.usr[k]);
+        if (key && Number.isFinite(v)) usrMap[key] = roundNum(v, 4);
+      });
+      normEntry.usr = usrMap;
+    }
+    if (entry.dev && typeof entry.dev === 'object') {
+      const devMap = {};
+      Object.keys(entry.dev).forEach((k) => {
+        const key = String(k || '').trim();
+        const v = Number(entry.dev[k]);
+        if (key && Number.isFinite(v)) devMap[key] = roundNum(v, 4);
+      });
+      normEntry.dev = devMap;
+    }
+    map[cod] = normEntry;
   });
   return map;
 }
@@ -2470,6 +2784,11 @@ async function fetchResumenBloque(silent = true) {
     const res = await callGasApi('resumen_bloque', { id_bloque: idBloque });
     if (res && res.resumen && typeof res.resumen === 'object') {
       state.acumuladoMap = normalizeServerMap(res.resumen);
+      if (res.actores && typeof res.actores === 'object') {
+        state.actoresBloque = normalizeActoresBloque(res.actores);
+      } else {
+        state.actoresBloque = deriveActoresFromAccumulado(state.acumuladoMap);
+      }
       if (Array.isArray(res.ultimos)) {
         state.ultimosBloque = res.ultimos;
       }
@@ -3176,6 +3495,7 @@ async function authenticateWithPin(pin, almacenOpcional = null) {
     state.familias = Array.isArray(data.familias) ? data.familias : [];
     state.colaReconteo = Array.isArray(data.cola_reconteo) ? data.cola_reconteo : [];
     state.acumuladoMap = normalizeServerMap(data.acumulado_tienda || {});
+    state.actoresBloque = deriveActoresFromAccumulado(state.acumuladoMap);
     state.ultimosBloque = [];
     state.logCache.clear();
     state.logRequestSeq++;
@@ -3200,6 +3520,7 @@ async function authenticateWithPin(pin, almacenOpcional = null) {
         state.familias = cachedCatalog.familias || [];
         state.colaReconteo = cachedCatalog.cola_reconteo || [];
         state.acumuladoMap = resolveCachedAcumuladoMap(cachedAcum, cachedCatalog, cachedSession);
+        state.actoresBloque = resolveCachedActores(cachedAcum, cachedSession);
         state.ultimosBloque = resolveCachedUltimos(cachedAcum, cachedSession);
         indexCatalog(cachedCatalog.catalogo || []);
         enterMainApp();
@@ -3311,6 +3632,7 @@ function setActiveCatalogFilter(nextFilter, options = {}) {
   state.activeFilter = nextFilter;
   if (nextFilter !== 'contados') {
     state.filterOnlyCrit = false;
+    state.filterOnlyNoPrice = false;
   }
   if (changedFilter || changedTab || prepareArrowNav) {
     state.resultLimit = getBatchStepForCurrentView();
@@ -3830,15 +4152,26 @@ function renderTable(options = {}) {
     ? `<button type="button" data-action="toggle-only-crit" class="crit-filter-chip${state.filterOnlyCrit ? ' is-active' : ''}" title="${state.filterOnlyCrit ? 'Mostrar todos los contados' : 'Filtrar solo diferencias críticas para revisar'}">⚠ ${res.critCount} revisar</button>`
     : '';
 
+  const showNoPriceChip = state.activeFilter === 'contados' && (res.noPriceCount > 0 || state.filterOnlyNoPrice);
+  const noPriceChipHtml = showNoPriceChip
+    ? `<button type="button" data-action="toggle-only-noprice" class="noprice-filter-chip${state.filterOnlyNoPrice ? ' is-active' : ''}" title="${state.filterOnlyNoPrice ? 'Mostrar todos los contados' : 'Filtrar contados sin precio vigente para completar en tienda'}">S/ ? ${res.noPriceCount} sin precio</button>`
+    : '';
+
+  const countedActorBarHtml = state.activeFilter === 'contados'
+    ? buildCountedActorSelectHtml(res.actorSummary, res.parsedActor)
+    : '';
+
   html += `
     <div class="results-meta-bar">
       <span class="results-title truncate">${escapeHtml(queryTitle)}</span>
       <div class="results-meta-right">
         ${critChipHtml}
+        ${noPriceChipHtml}
         ${showingHtml}
         <span class="results-level-tag">${nivelLabel}${relaxTag}</span>
       </div>
-    </div>`;
+    </div>
+    ${countedActorBarHtml}`;
 
   if (res.isWaitingSearch) {
     html += `
@@ -3924,9 +4257,16 @@ function renderTable(options = {}) {
       const totalContado = hasConfirmed
         ? (pend ? roundNum(Number(acum.t) + Number(pend.t), 4) : Number(acum.t))
         : (pend ? Number(pend.t) : NaN);
+      // Regla anti-error de auditoría: DIF. SIEMPRE se calcula contra el TOTAL real del almacén (nunca contra aporte parcial)
       const diffInfo = (verStock && Number.isFinite(totalContado))
         ? classifyCountDiff(totalContado, sysNum, activePrice || 0)
         : null;
+      const actorContrib = (state.activeFilter === 'contados' && res.parsedActor)
+        ? getActorContributionForCode(item.c, res.parsedActor, pendingByCode)
+        : null;
+      const partialBadgeHtml = (actorContrib && actorContrib.isPartial)
+        ? `<span class="actor-partial-badge${actorContrib.isMine ? ' is-mine' : ''}" title="Contado por ${actorContrib.actorCount || '2+'} usuarios/equipos. CONT., SIST. y DIF. muestran el total real del almacén.">${actorContrib.isMine ? 'Tú' : 'Aporte'}: ${escapeHtml(formatQty(actorContrib.qty))}</span>`
+        : '';
 
       let rowCls = 'erp-row';
       if (hasConfirmed) {
@@ -3972,15 +4312,15 @@ function renderTable(options = {}) {
 
       let contHtml = '';
       if (hasConfirmed && !pend) {
-        contHtml = `<div class="${contOkCls}">${escapeHtml(formatQty(acum.t))}</div>${mobileDiffRowHtml}${subTomasTimeHtml ? `<div class="cont-sub-row cont-sub-row--pc-only">${subTomasTimeHtml}</div>` : ''}`;
+        contHtml = `<div class="${contOkCls}">${escapeHtml(formatQty(acum.t))}</div>${partialBadgeHtml}${mobileDiffRowHtml}${subTomasTimeHtml ? `<div class="cont-sub-row cont-sub-row--pc-only">${subTomasTimeHtml}</div>` : ''}`;
       } else if (hasConfirmed && pend) {
         const pendIcon = pend.hasError ? '⚠' : '⏳';
         const errCls = pend.hasError ? ' cont-val-err' : '';
-        contHtml = `<div class="${contOkCls}">${escapeHtml(formatQty(acum.t))}</div><div class="cont-val-pend${errCls}" style="font-size:9.5px;">${pendIcon}+${escapeHtml(formatQty(pend.t))}</div>${mobileDiffRowHtml}`;
+        contHtml = `<div class="${contOkCls}">${escapeHtml(formatQty(acum.t))}</div><div class="cont-val-pend${errCls}" style="font-size:9.5px;">${pendIcon}+${escapeHtml(formatQty(pend.t))}</div>${partialBadgeHtml}${mobileDiffRowHtml}`;
       } else if (!hasConfirmed && pend) {
         const pendIcon = pend.hasError ? '⚠' : '⏳';
         const errCls = pend.hasError ? ' cont-val-err' : '';
-        contHtml = `<div class="cont-val-pend${errCls}">${pendIcon}${escapeHtml(formatQty(pend.t))}</div>${mobileDiffRowHtml}${subTomasTimeHtml ? `<div class="cont-sub-row cont-sub-row--pc-only">${subTomasTimeHtml}</div>` : ''}`;
+        contHtml = `<div class="cont-val-pend${errCls}">${pendIcon}${escapeHtml(formatQty(pend.t))}</div>${partialBadgeHtml}${mobileDiffRowHtml}${subTomasTimeHtml ? `<div class="cont-sub-row cont-sub-row--pc-only">${subTomasTimeHtml}</div>` : ''}`;
       } else {
         contHtml = '<div class="cont-val-empty">—</div>';
       }
@@ -4023,12 +4363,13 @@ function renderTable(options = {}) {
 
       const sistMobileTxt = verStock ? (Number.isFinite(sysNum) ? formatQty(sysNum) : sistText) : '';
 
-      // Zona superior - fila 2 móvil: ✓ + código pill + precio pill + tomas/hora
+      // Zona superior - fila 2 móvil: ✓ + código pill + precio pill + aporte parcial + tomas/hora
       const mobileRow2Html = `
         <div class="mobile-row-2">
           ${statusMicroBadge}
           ${mobileCodePrefixHtml}
           ${mobilePricePillHtml}
+          ${partialBadgeHtml}
           ${subTomasTimeHtml ? `<span class="mcb-time">${subTomasTimeHtml}</span>` : ''}
         </div>`;
 
@@ -6693,9 +7034,25 @@ function syncInformeControlsUI() {
   const actComp = document.getElementById('informe-actions-compacto');
   const actCons = document.getElementById('informe-actions-consolidado');
   const actCat = document.getElementById('informe-actions-catalogo');
+  const actSp = document.getElementById('informe-actions-sin-precio');
   if (actComp) actComp.classList.toggle('hidden', tipoInf !== 'compacto');
   if (actCons) actCons.classList.toggle('hidden', tipoInf !== 'consolidado');
   if (actCat) actCat.classList.toggle('hidden', tipoInf !== 'catalogo');
+  if (actSp) actSp.classList.toggle('hidden', tipoInf !== 'sin_precio');
+
+  const alcSp = state.informe.alcanceSinPrecio === 'catalogo' ? 'catalogo' : 'contados';
+  document.querySelectorAll('#sin-precio-alcance-chips [data-alcance-sp]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.getAttribute('data-alcance-sp') === alcSp);
+  });
+  const spHint = document.getElementById('sin-precio-scope-hint');
+  if (spHint) {
+    const colLabel = (state.informe.almacen === 'TIENDA_4_PERFILES' || (!isSup && state.session && state.session.almacen === 'TIENDA_4_PERFILES'))
+      ? 'precio_t4'
+      : ((state.informe.almacen === 'SUPERVISOR' && isSup) ? 'precio_t2 / precio_t4' : 'precio_t2');
+    spHint.textContent = alcSp === 'catalogo'
+      ? `Recorre todo el catálogo activo de la tienda sin precio vigente. Excel/CSV trae columna exacta "${colLabel}" para pegar en 1_Maestro_App.`
+      : `Lista solo los productos contados en este reporte sin precio vigente. Excel/CSV trae columna exacta "${colLabel}" para pegar en 1_Maestro_App.`;
+  }
 }
 
 function showInformeError(msg, highlightCsvFallback = false) {
@@ -6722,12 +7079,32 @@ function renderInformePreviewKpis(report) {
   contentEl.classList.remove('hidden');
 
   const k = (report && report.kpis) ? report.kpis : {};
+  const includePrice = Boolean(report && report.incluir_precio_tienda === true);
   document.getElementById('kpi-inicio').textContent = k.hora_inicio || '—';
   document.getElementById('kpi-fin').textContent = k.hora_fin || '—';
   document.getElementById('kpi-duracion').textContent = k.duracion_texto || '0 min';
   document.getElementById('kpi-productos').textContent = String(k.productos_contados || 0);
   document.getElementById('kpi-tomas').textContent = `${k.total_tomas || 0} (${formatQty(k.unidades_totales || 0)} u.)`;
   document.getElementById('kpi-anulados').textContent = String(k.anulados_periodo || 0);
+
+  const pvRowEl = document.getElementById('informe-kpi-pv-row');
+  if (pvRowEl) {
+    if (includePrice) {
+      const valPv = k.total_valorizado_pv !== null && k.total_valorizado_pv !== undefined ? Number(k.total_valorizado_pv) : 0;
+      const conPr = Number(k.productos_con_precio || 0);
+      const sinPr = Number(k.productos_sin_precio || 0);
+      const undSinPr = Number(k.unidades_sin_precio || 0);
+      document.getElementById('kpi-valorizado-pv').textContent = formatCurrencyPv(valPv);
+      document.getElementById('kpi-valorizado-pv-sub').textContent = `${conPr} prod. con precio`;
+      document.getElementById('kpi-sin-precio').textContent = `${sinPr} prod.`;
+      document.getElementById('kpi-sin-precio-sub').textContent = `${formatQty(undSinPr)} und.`;
+      const sinPrCard = document.getElementById('kpi-sin-precio-card');
+      if (sinPrCard) sinPrCard.classList.toggle('has-pending', sinPr > 0);
+      pvRowEl.classList.remove('hidden');
+    } else {
+      pvRowEl.classList.add('hidden');
+    }
+  }
 
   const condExtraEl = document.getElementById('kpi-condiciones-extra');
   if (condExtraEl) {
@@ -6845,7 +7222,10 @@ function setInformeExportButtonsBusy(busy, activeBtnId = '', busyLabel = '') {
     'btn-export-csv-compacto': '📄 CSV',
     'btn-export-catalogo-comercial': '🛍 Abrir Catálogo Comercial',
     'btn-export-catalogo-open': '📱 Abrir Catálogo (Celular / Fichas)',
-    'btn-export-catalogo-html': '⬇ Descargar HTML (WhatsApp)'
+    'btn-export-catalogo-html': '⬇ Descargar HTML (WhatsApp)',
+    'btn-export-sin-precio-pdf': '🖨 PDF / Vista imprimible (A4 vertical)',
+    'btn-export-sin-precio-xlsx': '📥 Excel (.xlsx)',
+    'btn-export-sin-precio-csv': '📄 CSV (Maestro)'
   };
   Object.keys(defaults).forEach((id) => {
     const btn = document.getElementById(id);
@@ -6887,21 +7267,41 @@ function buildClientCsvFromReportData(report) {
   push(['Bloque', k.id_bloque || '', 'Fecha / Período', k.fecha_reporte || '', 'Alcance', k.alcance_nombre || k.alcance || '']);
   push(['Generado por', k.generado_por || '', 'Generado en', k.generado_en || '']);
   push(['Inicio', k.hora_inicio || '', 'Última toma', k.hora_fin || '', 'Duración', k.duracion_texto || '', 'Productos', k.productos_contados || 0, 'Total tomas', k.total_tomas || 0, 'Unidades', k.unidades_totales || 0, 'Anulados', k.anulados_periodo || 0]);
+  if (includePrice) {
+    push([
+      'Valorizado P.V. Ref. (S/)', Number(k.total_valorizado_pv || 0).toFixed(2),
+      'Prod. con precio', k.productos_con_precio || 0,
+      'Prod. sin precio', k.productos_sin_precio || 0,
+      'Unid. sin precio', k.unidades_sin_precio || 0
+    ]);
+  }
   push(['Participantes', (k.participantes || []).map((p) => `${p.etiqueta} (${p.tomas}t)`).join(' | ') || 'Sin registros']);
   lines.push('');
 
   const headers = ['Codigo', 'Descripcion', 'Marca', 'Familia', 'Unidad'];
-  if (includePrice) headers.push('Precio_Tienda');
+  if (includePrice) headers.push('Precio_Tienda', 'Total P.V. (S/)');
   headers.push('Total_Fisico');
   if (canSeeStock) headers.push('Sist.', 'Diferencia');
   headers.push('Tomas', 'Condiciones', 'Zonas', 'Primera_Hora', 'Ultima_Hora', 'Usuarios', 'Notas');
   push(headers);
 
+  let sumaPv = 0;
+  let excluidosPv = 0;
   resumen.forEach((p) => {
     const row = [p.codigo, p.descripcion, p.marca, p.familia, p.unidad];
     if (includePrice) {
       const prVal = p.precio_tienda;
       row.push(typeof prVal === 'number' ? prVal.toFixed(2) : (prVal || ''));
+      const pvVal = (p.total_pv !== undefined && p.total_pv !== null && Number.isFinite(Number(p.total_pv)))
+        ? roundNum(Number(p.total_pv), 2)
+        : null;
+      if (pvVal !== null) {
+        sumaPv = roundNum(sumaPv + pvVal, 2);
+        row.push(pvVal.toFixed(2));
+      } else {
+        excluidosPv++;
+        row.push('');
+      }
     }
     row.push(p.total_fisico);
     if (canSeeStock) {
@@ -6910,6 +7310,17 @@ function buildClientCsvFromReportData(report) {
     row.push(p.tomas, p.condiciones, p.zonas, p.primera_hora, p.ultima_hora, p.usuarios, p.notas);
     push(row);
   });
+
+  if (includePrice && resumen.length > 0) {
+    const totRow = ['TOTAL VALORIZADO (P.V. REF.)', '', '', '', '', '', sumaPv.toFixed(2)];
+    while (totRow.length < headers.length) totRow.push('');
+    push(totRow);
+    const excluidos = k.productos_sin_precio !== undefined ? Number(k.productos_sin_precio) : excluidosPv;
+    push([
+      'Nota: Valorizado a precio de venta referencial (no es costo ni valorización contable).' +
+      (excluidos > 0 ? ` ${excluidos} ítem(s) excluidos del total por no tener precio vigente.` : '')
+    ]);
+  }
 
   return lines.join('\r\n');
 }
@@ -7026,6 +7437,14 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true, tipoInfo
     .rpt-kpi-val { font-size: 11.5px; font-weight: 800; color: #0F172A; font-variant-numeric: tabular-nums; }
     .rpt-kpi--venc { background: #FFF1F2; border-color: #FDA4AF; }
     .rpt-kpi--venc .rpt-kpi-val { color: #9F1239; }
+    .rpt-kpi--pv { background: #EFF6FF; border-color: #BFDBFE; }
+    .rpt-kpi--pv .rpt-kpi-val { color: #1E3A8A; }
+    .rpt-kpi--sinpr { background: #FFFBEB; border-color: #F59E0B; }
+    .rpt-kpi--sinpr .rpt-kpi-val { color: #B45309; }
+    .rpt-kpi-sub { display: block; font-size: 7.8px; color: #475569; font-weight: 700; margin-top: 1px; font-variant-numeric: tabular-nums; }
+    .rpt-kpis--pv { grid-template-columns: repeat(8, 1fr); }
+    .rpt-tfoot td { background: #E2E8F0 !important; font-weight: 800; color: #0F172A; border-top: 2px solid #334155; }
+    .rpt-footnote { font-size: 8.5px; color: #475569; font-style: italic; margin: -6px 0 12px; }
     .rpt-parts { border: 1px solid #E2E8F0; border-radius: 6px; padding: 4px 8px; margin-bottom: 10px; font-size: 9.5px; color: #334155; background: #FFFFFF; }
     .rpt-sec-title { margin: 8px 0 4px; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.03em; color: #0F172A; }
     .rpt-tbl { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: ${isCompacto ? '8.5px' : '9px'}; font-variant-numeric: tabular-nums; }
@@ -7069,8 +7488,13 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true, tipoInfo
   };
 
   let rowsResHtml = '';
+  let sumaPvPdf = 0;
+  let conPrecioPdf = 0;
+  let sinPrecioPdf = 0;
+  let undSinPrecioPdf = 0;
+  const colSpanRes = (isCompacto ? 10 : 11) + (canSeeStock ? 2 : 0) + (includePrice ? 2 : 0);
+
   if (resumen.length === 0) {
-    const colSpanRes = (isCompacto ? 10 : 11) + (canSeeStock ? 2 : 0) + (includePrice ? 1 : 0);
     rowsResHtml = `<tr><td colspan="${colSpanRes}" style="text-align:center;color:#64748B;padding:10px;">Sin productos inventariados en el filtro seleccionado.</td></tr>`;
   } else {
     resumen.forEach((p) => {
@@ -7097,6 +7521,25 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true, tipoInfo
         ? `S/ ${p.precio_tienda.toFixed(2)}`
         : (p.precio_tienda ? String(p.precio_tienda) : '—');
 
+      let totalPvCellHtml = '';
+      if (includePrice) {
+        const hasPvNum = (p.total_pv !== undefined && p.total_pv !== null && Number.isFinite(Number(p.total_pv)));
+        if (hasPvNum) {
+          const pvNum = roundNum(Number(p.total_pv), 2);
+          sumaPvPdf = roundNum(sumaPvPdf + pvNum, 2);
+          conPrecioPdf++;
+          totalPvCellHtml = `<td class="rpt-num">${escapeHtml(formatCurrencyPv(pvNum))}</td>`;
+        } else {
+          if (p.has_precio === true) {
+            conPrecioPdf++;
+          } else {
+            sinPrecioPdf++;
+            undSinPrecioPdf = roundNum(undSinPrecioPdf + (Number(p.total_fisico) || 0), 4);
+          }
+          totalPvCellHtml = '<td class="rpt-num" style="color:#94A3B8;font-weight:600;">—</td>';
+        }
+      }
+
       rowsResHtml += `
         <tr>
           ${fotoCellHtml}
@@ -7104,7 +7547,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true, tipoInfo
           <td>${escapeHtml(p.descripcion)}</td>
           <td>${marcaFam}</td>
           <td>${escapeHtml(p.unidad)}</td>
-          ${includePrice ? `<td class="rpt-num">${escapeHtml(precioTxt)}</td>` : ''}
+          ${includePrice ? `<td class="rpt-num">${escapeHtml(precioTxt)}</td>${totalPvCellHtml}` : ''}
           <td class="rpt-num">${escapeHtml(formatQty(p.total_fisico))}</td>
           ${canSeeStock ? `<td class="rpt-num">${escapeHtml(formatQty(p.sist))}</td><td class="rpt-num">${escapeHtml(difTxt)}</td>` : ''}
           <td class="rpt-num">${p.tomas}</td>
@@ -7116,6 +7559,27 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true, tipoInfo
         </tr>`;
     });
   }
+
+  const kpiPvTotal = (k.total_valorizado_pv !== undefined && k.total_valorizado_pv !== null)
+    ? Number(k.total_valorizado_pv)
+    : sumaPvPdf;
+  const kpiConPr = k.productos_con_precio !== undefined ? Number(k.productos_con_precio) : conPrecioPdf;
+  const kpiSinPr = k.productos_sin_precio !== undefined ? Number(k.productos_sin_precio) : sinPrecioPdf;
+  const kpiUndSinPr = k.unidades_sin_precio !== undefined ? Number(k.unidades_sin_precio) : undSinPrecioPdf;
+
+  const extraKpisPvHtml = includePrice
+    ? `<div class="rpt-kpi rpt-kpi--pv"><span class="rpt-kpi-lbl">Valorizado P.V. Ref.</span><span class="rpt-kpi-val">${escapeHtml(formatCurrencyPv(kpiPvTotal))}</span><span class="rpt-kpi-sub">${kpiConPr} prod.</span></div>` +
+      `<div class="rpt-kpi${kpiSinPr > 0 ? ' rpt-kpi--sinpr' : ''}"><span class="rpt-kpi-lbl">Sin precio</span><span class="rpt-kpi-val">${kpiSinPr} prod.</span><span class="rpt-kpi-sub">${escapeHtml(formatQty(kpiUndSinPr))} und.</span></div>`
+    : '';
+
+  const pvColsBeforeTotal = (isCompacto ? 0 : 1) + 5; // [Foto] + Código, Desc, Marca·Fam, Und, Precio Tienda
+  const pvColsAfterTotal = colSpanRes - (pvColsBeforeTotal + 1);
+  const tfootPvHtml = (includePrice && resumen.length > 0)
+    ? `<tfoot class="rpt-tfoot"><tr><td colspan="${pvColsBeforeTotal}" style="text-align:right;">TOTAL VALORIZADO (P.V. REF.)</td><td class="rpt-num">${escapeHtml(formatCurrencyPv(sumaPvPdf))}</td><td colspan="${Math.max(1, pvColsAfterTotal)}"></td></tr></tfoot>`
+    : '';
+  const footnotePvHtml = (includePrice && resumen.length > 0)
+    ? `<p class="rpt-footnote">Nota: Valorizado a precio de venta referencial (no es costo ni valorización contable).${kpiSinPr > 0 ? ` ${kpiSinPr} ítem(s) (${escapeHtml(formatQty(kpiUndSinPr))} und.) excluidos del total por no tener precio vigente.` : ' Todos los productos incluidos cuentan con precio vigente.'}</p>`
+    : '';
 
   const extraKpiVenc = (Number(k.unidades_vencidas) > 0 || Number(k.productos_vencidos) > 0)
     ? `<div class="rpt-kpi rpt-kpi--venc"><span class="rpt-kpi-lbl">Vencidos</span><span class="rpt-kpi-val">${k.productos_vencidos || 0} p. (${escapeHtml(formatQty(k.unidades_vencidas || 0))} u.)</span></div>`
@@ -7143,13 +7607,14 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true, tipoInfo
         </div>
       </header>
 
-      <section class="rpt-kpis">
+      <section class="rpt-kpis${includePrice ? ' rpt-kpis--pv' : ''}">
         <div class="rpt-kpi"><span class="rpt-kpi-lbl">Inicio</span><span class="rpt-kpi-val">${escapeHtml(k.hora_inicio || '—')}</span></div>
         <div class="rpt-kpi"><span class="rpt-kpi-lbl">Última toma</span><span class="rpt-kpi-val">${escapeHtml(k.hora_fin || '—')}</span></div>
         <div class="rpt-kpi"><span class="rpt-kpi-lbl">Duración</span><span class="rpt-kpi-val">${escapeHtml(k.duracion_texto || '0 min')}</span></div>
         <div class="rpt-kpi"><span class="rpt-kpi-lbl">Productos</span><span class="rpt-kpi-val">${k.productos_contados || 0}</span></div>
         <div class="rpt-kpi"><span class="rpt-kpi-lbl">Tomas / Unid.</span><span class="rpt-kpi-val">${k.total_tomas || 0} / ${escapeHtml(formatQty(k.unidades_totales || 0))}</span></div>
         ${extraKpiVenc}
+        ${extraKpisPvHtml}
       </section>
 
       <div class="rpt-parts">
@@ -7165,7 +7630,7 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true, tipoInfo
             <th>Descripción</th>
             <th style="width:118px;">Marca · (Familia)</th>
             <th style="width:34px;">Und</th>
-            ${includePrice ? '<th style="width:62px;text-align:right;">Precio Tienda</th>' : ''}
+            ${includePrice ? '<th style="width:60px;text-align:right;">Precio Tienda</th><th style="width:68px;text-align:right;">Total P.V. (S/)</th>' : ''}
             <th style="width:54px;text-align:right;">Físico</th>
             ${canSeeStock ? '<th style="width:50px;text-align:right;">Sist.</th><th style="width:50px;text-align:right;">Dif.</th>' : ''}
             <th style="width:36px;text-align:right;">Tom.</th>
@@ -7177,7 +7642,9 @@ function buildPrintableReportHtml(report, includeFullDocWrapper = true, tipoInfo
           </tr>
         </thead>
         <tbody>${rowsResHtml}</tbody>
+        ${tfootPvHtml}
       </table>
+      ${footnotePvHtml}
 
       <footer class="rpt-signs">
         <div class="rpt-sign-box">
@@ -7712,6 +8179,315 @@ async function exportInformePdfPrint(tipoInforme = 'consolidado') {
 }
 
 /* ============================================================================
+ * 12.C. INFORME 4: SIN PRECIO (PENDIENTES DE VALORAR — PDF A4 VERTICAL / XLSX / CSV)
+ * ============================================================================ */
+
+function getSinPrecioColHeader(report) {
+  if (report && report.columna_precio) return report.columna_precio;
+  const isSup = state.session && state.session.rol === 'SUPERVISOR';
+  const alm = isSup ? (state.informe.almacen || state.session.almacen) : (state.session ? state.session.almacen : '');
+  if (alm === 'TIENDA_4_PERFILES') return 'precio_t4';
+  if (alm === 'SUPERVISOR') return 'ambas';
+  return 'precio_t2';
+}
+
+function buildClientCsvSinPrecio(report) {
+  const canSeeStock = report.ver_stock === true;
+  const colPrecio = getSinPrecioColHeader(report);
+  const items = Array.isArray(report.sin_precio_items) ? report.sin_precio_items : [];
+  const lines = [];
+  const push = (arr) => lines.push(arr.map(escapeCsvCellClient).join(','));
+
+  const headers = ['codigo', 'descripcion', 'marca', 'familia', 'unidad', 'fisico_contado'];
+  if (canSeeStock) headers.push('sistema');
+  if (colPrecio === 'ambas') {
+    headers.push('precio_t2', 'precio_t4');
+  } else {
+    headers.push(colPrecio === 'precio_t4' ? 'precio_t4' : 'precio_t2');
+  }
+  push(headers);
+
+  items.forEach((it) => {
+    const row = [
+      it.codigo,
+      it.descripcion,
+      it.marca || '',
+      it.familia || '',
+      it.unidad || 'UND',
+      it.fisico_contado !== undefined && it.fisico_contado !== null ? it.fisico_contado : 0
+    ];
+    if (canSeeStock) row.push(it.sistema !== undefined && it.sistema !== null ? it.sistema : 0);
+    if (colPrecio === 'ambas') {
+      row.push(it.precio_t2 || '', it.precio_t4 || '');
+    } else {
+      row.push('');
+    }
+    push(row);
+  });
+
+  return lines.join('\r\n');
+}
+
+function buildSinPrecioPrintableHtml(report) {
+  const k = report.kpis || {};
+  const canSeeStock = report.ver_stock === true;
+  const alcSp = report.alcance_sin_precio === 'catalogo' ? 'catalogo' : 'contados';
+  const colPrecio = getSinPrecioColHeader(report);
+  const items = Array.isArray(report.sin_precio_items) ? report.sin_precio_items : [];
+  const colLabel = colPrecio === 'ambas' ? 'precio_t2 / precio_t4' : colPrecio;
+
+  const css = `
+    .sp-doc { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; color: #0F172A; font-size: 9.5px; line-height: 1.3; }
+    .sp-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #92400E; padding-bottom: 6px; margin-bottom: 8px; gap: 10px; }
+    .sp-title { margin: 0; font-size: 13.5px; font-weight: 800; color: #78350F; }
+    .sp-sub { margin: 2px 0 0; font-size: 10px; color: #334155; font-weight: 600; }
+    .sp-meta { text-align: right; font-size: 9px; color: #475569; font-variant-numeric: tabular-nums; }
+    .sp-tbl { width: 100%; border-collapse: collapse; font-size: 9px; font-variant-numeric: tabular-nums; }
+    .sp-tbl th { background: #92400E; color: #FFFFFF; font-weight: 700; text-align: left; padding: 4px 5px; border: 1px solid #92400E; }
+    .sp-tbl td { padding: 4px 5px; border: 1px solid #CBD5E1; vertical-align: middle; }
+    .sp-tbl tr:nth-child(even) td { background: #FFFBEB; }
+    .sp-foto-cell { width: 46px; text-align: center; padding: 2px !important; }
+    .sp-thumb { width: 40px; height: 40px; background: #F8FAFC; border: 1px solid rgba(15,23,42,0.10); border-radius: 5px; display: flex; align-items: center; justify-content: center; margin: 0 auto; overflow: hidden; padding: 1px; box-sizing: border-box; }
+    .sp-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; object-position: center; display: block; }
+    .sp-thumb-ph { width: 40px; height: 40px; border-radius: 5px; border: 1px dashed #CBD5E1; margin: 0 auto; display: flex; align-items: center; justify-content: center; color: #94A3B8; font-size: 10px; background: #F8FAFC; }
+    .sp-num { text-align: right; font-weight: 700; white-space: nowrap; }
+    .sp-fam { color: #0369A1; font-weight: 700; }
+    .sp-write-col { width: 108px; }
+    .sp-dotted { border-bottom: 1.5px dotted #64748B; height: 22px; display: block; width: 100%; }
+    .sp-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0 12px; border-bottom: 1px solid #E2E8F0; margin-bottom: 12px; }
+    .sp-btn { padding: 7px 14px; border-radius: 7px; border: 1px solid #CBD5E1; background: #92400E; color: #FFFFFF; font-weight: 700; font-size: 12px; cursor: pointer; }
+    .sp-btn--sec { background: #F1F5F9; color: #0F172A; }
+    @page { size: A4 portrait; margin: 9mm; }
+    @media print {
+      .sp-toolbar { display: none !important; }
+      .sp-tbl tr { page-break-inside: avoid; }
+      body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    }
+  `;
+
+  let rowsHtml = '';
+  const colSpan = 6 + (canSeeStock ? 1 : 0) + 1;
+  if (items.length === 0) {
+    rowsHtml = `<tr><td colspan="${colSpan}" style="text-align:center;color:#065F46;padding:16px;font-weight:700;">✓ ¡No hay productos sin precio en este alcance!</td></tr>`;
+  } else {
+    items.forEach((it) => {
+      const catItem = state.catalogoMap.get(String(it.codigo || '').trim());
+      const rawFoto = it.foto_url || (catItem ? catItem.uf : '') || '';
+      const thumb160 = rawFoto ? getDriveThumbUrl(rawFoto, 160) : '';
+      const fotoCell = thumb160
+        ? `<td class="sp-foto-cell"><div class="sp-thumb"><img src="${escapeHtml(thumb160)}" alt="" onerror="this.parentNode.outerHTML='<div class=&quot;sp-thumb-ph&quot;>▫</div>';"></div></td>`
+        : '<td class="sp-foto-cell"><div class="sp-thumb-ph">▫</div></td>';
+      const famFmt = formatFamilia(it.familia);
+      const marcaFam = [
+        it.marca ? escapeHtml(it.marca) : '',
+        famFmt ? `<span class="sp-fam">${escapeHtml(famFmt)}</span>` : ''
+      ].filter(Boolean).join(' · ');
+
+      rowsHtml += `
+        <tr>
+          ${fotoCell}
+          <td><strong>${escapeHtml(it.codigo)}</strong></td>
+          <td>${escapeHtml(it.descripcion)}</td>
+          <td>${marcaFam || '—'}</td>
+          <td style="text-align:center;">${escapeHtml(it.unidad || 'UND')}</td>
+          <td class="sp-num">${escapeHtml(formatQty(it.fisico_contado || 0))}</td>
+          ${canSeeStock ? `<td class="sp-num">${escapeHtml(formatQty(it.sistema || 0))}</td>` : ''}
+          <td class="sp-write-col"><span class="sp-dotted"></span></td>
+        </tr>`;
+    });
+  }
+
+  const waitAndPrintScript = `
+    <script>
+      (function() {
+        var printed = false;
+        function doPrint() {
+          if (printed) return;
+          printed = true;
+          try { window.focus(); window.print(); } catch (_) {}
+        }
+        var imgs = Array.prototype.slice.call(document.querySelectorAll('.sp-thumb img'));
+        if (imgs.length === 0) { setTimeout(doPrint, 250); return; }
+        var pending = imgs.length;
+        var doneOne = function() { pending -= 1; if (pending <= 0) setTimeout(doPrint, 200); };
+        imgs.forEach(function(img) {
+          if (img.complete) doneOne();
+          else { img.addEventListener('load', doneOne, { once: true }); img.addEventListener('error', doneOne, { once: true }); }
+        });
+        setTimeout(doPrint, 5000);
+      })();
+    <\/script>`;
+
+  const docTitle = escapeHtml((report.filename_base || 'Sin_Precio') + ' — PDF A4 Vertical');
+  return `<!DOCTYPE html>
+<html lang="es-PE">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${docTitle}</title>
+  <style>${css}</style>
+</head>
+<body style="margin:0;padding:12px 14px;background:#FFFFFF;">
+  <div class="sp-doc">
+    <div class="sp-toolbar">
+      <span style="font-size:11px;color:#475569;">Planilla A4 vertical para completar precios de venta (${escapeHtml(colLabel)}).</span>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="sp-btn" onclick="window.print()">🖨 Imprimir / Guardar PDF</button>
+        <button type="button" class="sp-btn sp-btn--sec" onclick="window.close()">Cerrar</button>
+      </div>
+    </div>
+    <header class="sp-head">
+      <div>
+        <h1 class="sp-title">PRODUCTOS SIN PRECIO VIGENTE (${items.length})</h1>
+        <p class="sp-sub">${escapeHtml(k.almacen_nombre || k.almacen || '')} &nbsp;·&nbsp; Alcance: ${alcSp === 'catalogo' ? 'Todo el catálogo activo' : 'Solo contados en el reporte'}</p>
+      </div>
+      <div class="sp-meta">
+        <div><strong>Bloque:</strong> ${escapeHtml(k.id_bloque || '')}</div>
+        <div><strong>Período:</strong> ${escapeHtml(k.fecha_reporte || '')}</div>
+        <div><strong>Emitido:</strong> ${escapeHtml(k.generado_en || '')}</div>
+      </div>
+    </header>
+    <table class="sp-tbl">
+      <thead>
+        <tr>
+          <th style="width:46px;text-align:center;">Foto</th>
+          <th style="width:62px;">Código</th>
+          <th>Descripción</th>
+          <th style="width:128px;">Marca · (Familia)</th>
+          <th style="width:36px;text-align:center;">Und</th>
+          <th style="width:52px;text-align:right;">Físico</th>
+          ${canSeeStock ? '<th style="width:48px;text-align:right;">Sist.</th>' : ''}
+          <th class="sp-write-col" style="text-align:center;">Precio S/ (Completar)</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+  </div>
+  ${waitAndPrintScript}
+</body>
+</html>`;
+}
+
+async function fetchSinPrecioReportData(alcanceSp) {
+  const params = getInformeParams();
+  return await callGasApi('reporte_dia', {
+    id_bloque: params.id_bloque,
+    fecha: params.fecha,
+    alcance: params.alcance,
+    almacen: params.almacen,
+    tipo_informe: 'sin_precio',
+    alcance_sin_precio: alcanceSp,
+    formato: 'json'
+  });
+}
+
+async function exportSinPrecioPdfPrint() {
+  if (!state.session || state.informe.exporting) return;
+  showInformeError('', false);
+
+  // Abrir pestaña nueva SINCRÓNICAMENTE dentro del click (evita bloqueo de popups)
+  let pdfTab = null;
+  try { pdfTab = window.open('', '_blank'); } catch (_) { pdfTab = null; }
+  if (pdfTab && pdfTab.document) {
+    pdfTab.document.open();
+    pdfTab.document.write(
+      '<!DOCTYPE html><html lang="es-PE"><head><meta charset="UTF-8"><title>Generando lista Sin Precio...</title></head>' +
+      '<body style="margin:0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#FFFBEB;color:#78350F;">' +
+      '<div style="text-align:center;padding:24px;"><div style="font-size:18px;font-weight:800;margin-bottom:6px;">Preparando lista Sin Precio...</div>' +
+      '<div style="font-size:13px;color:#92400E;">Formato A4 vertical con foto 40×40px y columna en blanco para completar.</div></div></body></html>'
+    );
+    pdfTab.document.close();
+  }
+
+  const alcSp = state.informe.alcanceSinPrecio === 'catalogo' ? 'catalogo' : 'contados';
+  setInformeExportButtonsBusy(true, 'btn-export-sin-precio-pdf', '⏳ Cargando lista...');
+  try {
+    const reportData = await fetchSinPrecioReportData(alcSp);
+    if (!reportData || !reportData.ok) {
+      throw new Error((reportData && reportData.error) || 'No se pudo consultar la lista Sin Precio.');
+    }
+    if (pdfTab && !pdfTab.closed && pdfTab.document) {
+      pdfTab.document.open();
+      pdfTab.document.write(buildSinPrecioPrintableHtml(reportData));
+      pdfTab.document.close();
+      playBeep('success');
+      showToast(`✓ Lista Sin Precio (${(reportData.sin_precio_items || []).length} ítems) abierta en pestaña nueva.`);
+    } else {
+      showInformeError('Tu navegador bloqueó la pestaña nueva. Permite popups o descarga Excel/CSV.', true);
+    }
+  } catch (err) {
+    if (pdfTab && !pdfTab.closed) { try { pdfTab.close(); } catch (_) { } }
+    playBeep('error');
+    showInformeError((err && err.message) ? err.message : String(err), false);
+  } finally {
+    setInformeExportButtonsBusy(false);
+  }
+}
+
+async function exportSinPrecioXlsx() {
+  if (!state.session || state.informe.exporting) return;
+  if (!navigator.onLine) {
+    showInformeError('Sin conexión a internet para exportar Excel .xlsx Sin Precio.', false);
+    return;
+  }
+  showInformeError('', false);
+  const alcSp = state.informe.alcanceSinPrecio === 'catalogo' ? 'catalogo' : 'contados';
+  setInformeExportButtonsBusy(true, 'btn-export-sin-precio-xlsx', '⏳ Generando Excel (.xlsx)...');
+  try {
+    const params = getInformeParams();
+    const res = await callGasApi('reporte_dia', {
+      id_bloque: params.id_bloque,
+      fecha: params.fecha,
+      alcance: params.alcance,
+      almacen: params.almacen,
+      tipo_informe: 'sin_precio',
+      alcance_sin_precio: alcSp,
+      formato: 'xlsx'
+    });
+    if (!res || !res.base64) {
+      throw new Error((res && res.error) || 'El servidor no devolvió el archivo Excel.');
+    }
+    const binary = atob(res.base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const blob = new Blob([bytes], { type: res.mime || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const filename = res.filename || (`Sin_Precio_${alcSp}_${params.fecha}.xlsx`);
+    triggerBlobDownload(blob, filename);
+    playBeep('success');
+    showToast('✓ Excel Sin Precio descargado: ' + filename);
+  } catch (err) {
+    playBeep('error');
+    showInformeError(((err && err.message) ? err.message : String(err)) + ' — Puedes usar el botón "CSV (Maestro)".', false);
+  } finally {
+    setInformeExportButtonsBusy(false);
+  }
+}
+
+async function exportSinPrecioCsv() {
+  if (!state.session || state.informe.exporting) return;
+  if (!navigator.onLine) {
+    showInformeError('Sin conexión a internet para exportar CSV Sin Precio.', false);
+    return;
+  }
+  showInformeError('', false);
+  const alcSp = state.informe.alcanceSinPrecio === 'catalogo' ? 'catalogo' : 'contados';
+  setInformeExportButtonsBusy(true, 'btn-export-sin-precio-csv', '⏳ Preparando CSV...');
+  try {
+    const reportData = await fetchSinPrecioReportData(alcSp);
+    const csvWithBom = '\uFEFF' + buildClientCsvSinPrecio(reportData);
+    const filename = (reportData.filename_base || (`Sin_Precio_${alcSp}`)) + '.csv';
+    triggerBlobDownload(new Blob([csvWithBom], { type: 'text/csv;charset=utf-8;' }), filename);
+    playBeep('success');
+    showToast(`✓ CSV Sin Precio (${(reportData.sin_precio_items || []).length} ítems) descargado.`);
+  } catch (err) {
+    playBeep('error');
+    showInformeError((err && err.message) ? err.message : String(err), false);
+  } finally {
+    setInformeExportButtonsBusy(false);
+  }
+}
+
+/* ============================================================================
  * 13. HELPERS DE LOGIN UI Y EVENT LISTENERS
  * ============================================================================ */
 
@@ -7735,6 +8511,10 @@ function logout() {
   if (state.resumenTimer) clearInterval(state.resumenTimer);
   state.session = null;
   state.pinned = null;
+  state.filterCountedActor = '';
+  state.filterOnlyNoPrice = false;
+  state.filterOnlyCrit = false;
+  state.actoresBloque = { usuarios: [], dispositivos: [] };
   state.logCache.clear();
   state.logRequestSeq++;
   state.modalLogRequestSeq++;
@@ -8032,6 +8812,22 @@ function bindEvents() {
   document.getElementById('btn-export-catalogo-open').addEventListener('click', () => openCatalogoMovilTab('inventario'));
   document.getElementById('btn-export-catalogo-html').addEventListener('click', () => downloadCatalogoMovilHtml('comercial'));
 
+  const spAlcanceChips = document.getElementById('sin-precio-alcance-chips');
+  if (spAlcanceChips) {
+    spAlcanceChips.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-alcance-sp]');
+      if (!btn) return;
+      state.informe.alcanceSinPrecio = btn.getAttribute('data-alcance-sp') === 'catalogo' ? 'catalogo' : 'contados';
+      syncInformeControlsUI();
+    });
+  }
+  const btnSpPdf = document.getElementById('btn-export-sin-precio-pdf');
+  if (btnSpPdf) btnSpPdf.addEventListener('click', exportSinPrecioPdfPrint);
+  const btnSpXlsx = document.getElementById('btn-export-sin-precio-xlsx');
+  if (btnSpXlsx) btnSpXlsx.addEventListener('click', exportSinPrecioXlsx);
+  const btnSpCsv = document.getElementById('btn-export-sin-precio-csv');
+  if (btnSpCsv) btnSpCsv.addEventListener('click', exportSinPrecioCsv);
+
   document.getElementById('btn-save-perfil-alias').addEventListener('click', () => {
     const val = document.getElementById('input-perfil-alias').value.trim();
     state.deviceAlias = val || state.deviceId;
@@ -8271,6 +9067,14 @@ function bindEvents() {
       renderTable();
       return;
     }
+    if (action === 'toggle-only-noprice') {
+      e.stopPropagation();
+      state.filterOnlyNoPrice = !state.filterOnlyNoPrice;
+      state.resultLimit = getBatchStepForCurrentView();
+      state.pendingKbReset = true;
+      renderTable();
+      return;
+    }
     if (action === 'show-more') {
       state.resultLimit += getBatchStepForCurrentView();
       renderTable({ preserveScroll: true });
@@ -8330,6 +9134,16 @@ function bindEvents() {
       };
       pinProduct(item, { ronda: 1 });
     }
+  });
+
+  // --- Filtro por usuario / dispositivo en Ya contados ---
+  document.getElementById('view-conteo').addEventListener('change', (e) => {
+    const sel = e.target.closest('#filter-counted-actor');
+    if (!sel) return;
+    state.filterCountedActor = String(sel.value || '');
+    state.resultLimit = getBatchStepForCurrentView();
+    state.pendingKbReset = true;
+    renderTable();
   });
 
   // --- Reconteo ---
@@ -8755,6 +9569,7 @@ async function initApp() {
       state.familias = cachedCatalog.familias || [];
       state.colaReconteo = cachedCatalog.cola_reconteo || [];
       state.acumuladoMap = resolveCachedAcumuladoMap(cachedAcum, cachedCatalog, parsedSession);
+      state.actoresBloque = resolveCachedActores(cachedAcum, parsedSession);
       state.ultimosBloque = resolveCachedUltimos(cachedAcum, parsedSession);
       indexCatalog(cachedCatalog.catalogo || []);
       enterMainApp();
