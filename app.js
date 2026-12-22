@@ -1314,7 +1314,6 @@ function getLatestCountMetaForCode(cod, pendingByCode) {
   return { maxMs: srvMs, ts: srvTs || pendTs };
 }
 
-/**
 function formatCurrencyPv(val) {
   const n = Number(val);
   if (!Number.isFinite(n)) return '—';

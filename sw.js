@@ -4,14 +4,14 @@
  * sin conexión en patio/almacén. Las llamadas POST a Apps Script van a red.
  * ============================================================================ */
 
-const CACHE_NAME = 'inv-tiendas-v19';
+const CACHE_NAME = 'inv-tiendas-v20';
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css',
-  './styles.css?v=19',
+  './styles.css?v=20',
   './app.js',
-  './app.js?v=19',
+  './app.js?v=20',
   './manifest.json'
 ];
 
