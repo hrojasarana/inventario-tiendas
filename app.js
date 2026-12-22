@@ -85,6 +85,7 @@ const state = {
   familiaActiva: 'TODAS',
   activeTab: 'conteo', // 'conteo' | 'reconteo'
   activeFilter: 'todos', // 'todos' | 'pendientes' | 'contados'
+  filterOnlyCrit: false, // filtro rápido "⚠ X revisar" en Ya contados (solo si ver_stock === true)
 
   // Estado de búsqueda y navegación por teclado en tabla principal
   searchRaw: '',
@@ -1320,9 +1321,13 @@ function queryCatalogView() {
   const fam = state.familiaActiva;
   const query = state.searchQuery.trim();
   const exactCode = state.searchExactCode;
+  const verStock = Boolean(state.session && state.session.ver_stock === true);
+  const pendingMapForCrit = (verStock && filterMode === 'contados') ? getPendingByCode() : null;
+  const onlyCritActive = Boolean(verStock && filterMode === 'contados' && state.filterOnlyCrit);
 
   let todos = 0;
   let contados = 0;
+  let critCount = 0;
 
   const priorityItem = exactCode ? findCatalogItemByCode(exactCode, true) : null;
   const hasSearch = Boolean(query || priorityItem);
@@ -1347,16 +1352,28 @@ function queryCatalogView() {
     const hasConfirmed = Boolean(serverEntry && Number(serverEntry.n) > 0);
 
     // 1. Contadores del segmented control (solo confirmados por servidor)
+    let isCritConfirmed = false;
     if (inLevel && inFam) {
       todos++;
-      if (hasConfirmed) contados++;
+      if (hasConfirmed) {
+        contados++;
+        if (pendingMapForCrit) {
+          const pendIt = pendingMapForCrit[it.c] || null;
+          const totalCont = pendIt ? roundNum(Number(serverEntry.t) + Number(pendIt.t), 4) : Number(serverEntry.t);
+          const sysStock = getNumericSystemStock(it);
+          const activePrice = getItemActivePrice(it) || 0;
+          isCritConfirmed = classifyCountDiff(totalCont, sysStock, activePrice).level === 'crit';
+          if (isCritConfirmed) critCount++;
+        }
+      }
     }
 
     if (isTodosWaitingSearch) continue;
 
-    // 2. Filtro rápido Todos / Pendientes / Ya contados
+    // 2. Filtro rápido Todos / Pendientes / Ya contados (+ chip opcional "⚠ X revisar")
     if (filterMode === 'contados' && !hasConfirmed) continue;
     if (filterMode === 'pendientes' && hasConfirmed) continue;
+    if (onlyCritActive && !isCritConfirmed) continue;
 
     // 3. Sin texto de búsqueda (solo para Pendientes y Ya contados)
     if (!hasSearch) {
@@ -1407,13 +1424,14 @@ function queryCatalogView() {
       isRelaxed: false,
       topExact: false,
       isWaitingSearch: true,
+      critCount: 0,
       counts
     };
   }
 
   if (!hasSearch) {
     if (filterMode === 'contados' && plainList.length > 1) {
-      const pendingMapForSort = getPendingByCode();
+      const pendingMapForSort = pendingMapForCrit || getPendingByCode();
       plainList.sort((a, b) => {
         const bMs = getLatestCountMetaForCode(b.c, pendingMapForSort).maxMs;
         const aMs = getLatestCountMetaForCode(a.c, pendingMapForSort).maxMs;
@@ -1428,6 +1446,7 @@ function queryCatalogView() {
       isRelaxed: false,
       topExact: false,
       isWaitingSearch: false,
+      critCount,
       counts
     };
   }
@@ -1464,6 +1483,7 @@ function queryCatalogView() {
     isRelaxed: useRelaxed,
     topExact,
     isWaitingSearch: false,
+    critCount,
     counts
   };
 }
@@ -1597,6 +1617,143 @@ function getItemStorePrice(item, almacenTienda) {
   }
   if (item.pr !== undefined && Number(item.pr) > 0) return roundNum(Number(item.pr), 2);
   return null;
+}
+
+/**
+ * Precio vigente del producto para la tienda activa (mismo criterio que S/ Precio en el panel derecho).
+ */
+function getItemActivePrice(item) {
+  return getItemStorePrice(item, getDefaultPriceStoreForSession());
+}
+
+function formatPrecioSoles(precio) {
+  const n = Number(precio);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return `S/ ${roundNum(n, 2).toFixed(2)}`;
+}
+
+/**
+ * Stock numérico de sistema del producto para la tienda/vista activa.
+ */
+function getNumericSystemStock(item) {
+  if (!item) return NaN;
+  const isSup = Boolean(state.session && state.session.rol === 'SUPERVISOR');
+  if (isSup) {
+    const alm = String(state.session.almacen || '').trim().toUpperCase();
+    if (alm === 'TIENDA_2_FERRETERIA' && Number.isFinite(Number(item.s2))) return Number(item.s2);
+    if (alm === 'TIENDA_4_PERFILES' && Number.isFinite(Number(item.s4))) return Number(item.s4);
+    if (alm === 'SUPERVISOR' && Number.isFinite(Number(item.s2)) && Number.isFinite(Number(item.s4))) {
+      return roundNum(Number(item.s2) + Number(item.s4), 4);
+    }
+  }
+  if (item.ss !== undefined && item.ss !== null && Number.isFinite(Number(item.ss))) {
+    return Number(item.ss);
+  }
+  return NaN;
+}
+
+/**
+ * Clasifica la diferencia entre cantidad contada y stock de sistema para el semáforo y alerta de tipeo.
+ * Solo debe mostrarse en UI cuando ver_stock === true.
+ */
+function classifyCountDiff(contado, sistema, precio = 0) {
+  if (!Number.isFinite(contado) || !Number.isFinite(sistema)) {
+    return { level: 'neutral', dif: null, pct: null, ratio: 0, impact: null, label: '—', tooltip: '' };
+  }
+
+  const dif = roundNum(contado - sistema, 4);
+  const absDif = Math.abs(dif);
+  const p = Number(precio);
+  const hasPrice = Number.isFinite(p) && p > 0;
+  const impact = hasPrice ? roundNum(absDif * p, 2) : null;
+  const pct = sistema > 0 ? absDif / sistema : null;
+  const ratio = (sistema > 0 && contado > 0) ? Math.max(contado / sistema, sistema / contado) : 0;
+  const sign = dif > 0 ? '+' : '';
+  const difStr = `${sign}${formatQty(dif)}`;
+  const pctTxt = pct !== null ? ` (${roundNum(pct * 100, 1)}%)` : '';
+  const impactTxt = impact !== null && dif !== 0 ? ` · Impacto: S/ ${impact.toFixed(2)}` : '';
+  const baseTooltip = `Sistema: ${formatQty(sistema)} · Contado: ${formatQty(contado)} · Dif: ${difStr}${pctTxt}${impactTxt}`;
+
+  // Stock negativo en sistema
+  if (sistema < 0) {
+    return {
+      level: 'neg-sys',
+      dif,
+      pct,
+      ratio,
+      impact,
+      label: 'Sist. neg.',
+      tooltip: `Stock negativo en sistema · ${baseTooltip}`
+    };
+  }
+
+  // Exacto
+  if (dif === 0) {
+    return {
+      level: 'exact',
+      dif: 0,
+      pct: 0,
+      ratio: 1,
+      impact: 0,
+      label: '= 0',
+      tooltip: `Conteo exacto · ${baseTooltip}`
+    };
+  }
+
+  // Crítica / posible error de tipeo
+  if (
+    (ratio >= 5 && absDif >= 5) ||
+    (absDif >= 20 && (pct === null || pct >= 0.40)) ||
+    (sistema === 0 && contado >= 15) ||
+    (hasPrice && absDif * p >= 250 && (pct === null || pct >= 0.15))
+  ) {
+    return {
+      level: 'crit',
+      dif,
+      pct,
+      ratio,
+      impact,
+      label: `⚠ ${difStr}`,
+      tooltip: `Diferencia crítica / revisar tipeo · ${baseTooltip}`
+    };
+  }
+
+  // Media
+  if ((absDif >= 3 && (pct === null || pct >= 0.20)) || absDif >= 10) {
+    return {
+      level: 'med',
+      dif,
+      pct,
+      ratio,
+      impact,
+      label: difStr,
+      tooltip: `Diferencia media · ${baseTooltip}`
+    };
+  }
+
+  // Casi exacto
+  if (sistema >= 20 && pct !== null && pct <= 0.05) {
+    return {
+      level: 'near',
+      dif,
+      pct,
+      ratio,
+      impact,
+      label: difStr,
+      tooltip: `Casi exacto (≤ 5%) · ${baseTooltip}`
+    };
+  }
+
+  // Poca
+  return {
+    level: 'low',
+    dif,
+    pct,
+    ratio,
+    impact,
+    label: difStr,
+    tooltip: `Diferencia menor · ${baseTooltip}`
+  };
 }
 
 function parseDraftPriceValue(raw) {
@@ -3152,6 +3309,9 @@ function setActiveCatalogFilter(nextFilter, options = {}) {
   }
 
   state.activeFilter = nextFilter;
+  if (nextFilter !== 'contados') {
+    state.filterOnlyCrit = false;
+  }
   if (changedFilter || changedTab || prepareArrowNav) {
     state.resultLimit = getBatchStepForCurrentView();
     state.pendingKbReset = true;
@@ -3665,10 +3825,16 @@ function renderTable(options = {}) {
     ? `<span class="results-showing-count">Mostrando ${res.results.length} de ${res.totalMatches}</span>`
     : '';
 
+  const showCritChip = verStock && state.activeFilter === 'contados' && (res.critCount > 0 || state.filterOnlyCrit);
+  const critChipHtml = showCritChip
+    ? `<button type="button" data-action="toggle-only-crit" class="crit-filter-chip${state.filterOnlyCrit ? ' is-active' : ''}" title="${state.filterOnlyCrit ? 'Mostrar todos los contados' : 'Filtrar solo diferencias críticas para revisar'}">⚠ ${res.critCount} revisar</button>`
+    : '';
+
   html += `
     <div class="results-meta-bar">
       <span class="results-title truncate">${escapeHtml(queryTitle)}</span>
       <div class="results-meta-right">
+        ${critChipHtml}
         ${showingHtml}
         <span class="results-level-tag">${nivelLabel}${relaxTag}</span>
       </div>
@@ -3715,8 +3881,11 @@ function renderTable(options = {}) {
               <tr>
                 <th class="col-code-pc">Código</th>
                 <th>Producto</th>
+                <th class="col-precio-pc">Precio</th>
                 ${verStock ? `<th class="${isSupervisor ? 'col-sist-sup' : 'col-sist'}">Sist.</th>` : ''}
                 <th class="${hasVoiceQty ? 'col-cont-voice' : 'col-cont'}">Cont.</th>
+                ${verStock ? '<th class="col-dif-pc">Dif.</th>' : ''}
+                <th class="col-act-pc" aria-label="Foto"></th>
               </tr>
             </thead>
             <tbody>`;
@@ -3738,6 +3907,12 @@ function renderTable(options = {}) {
       if (isPinnedRow) rowCls += ' row-selected';
       if (idx === state.activeSearchIndex) rowCls += ' is-kb-active';
 
+      const activePrice = getItemActivePrice(item);
+      const priceText = activePrice !== null ? formatPrecioSoles(activePrice) : '';
+      const mobilePricePillHtml = priceText
+        ? `<span class="prod-price-pill-mobile">${escapeHtml(priceText)}</span>`
+        : '';
+
       const famFmt = formatFamilia(item.f);
       const metaSegments = [];
       if (item.m) {
@@ -3753,39 +3928,78 @@ function renderTable(options = {}) {
       const mobileCodePrefixHtml = `<span class="prod-code-mobile-wrap"><span class="prod-code-mobile">${highlightSearchMatch(item.c, hlQuery)}</span></span>`;
 
       const sistText = verStock ? formatStockSistema(item, isSupervisor) : '';
+      const sysNum = verStock ? getNumericSystemStock(item) : NaN;
+      const totalContado = hasConfirmed
+        ? (pend ? roundNum(Number(acum.t) + Number(pend.t), 4) : Number(acum.t))
+        : (pend ? Number(pend.t) : NaN);
+      const diffInfo = (verStock && Number.isFinite(totalContado))
+        ? classifyCountDiff(totalContado, sysNum, activePrice || 0)
+        : null;
+
       const latestMeta = (hasConfirmed || pend) ? getLatestCountMetaForCode(item.c, pendingByCode) : null;
       const lastTimeMicro = (latestMeta && latestMeta.ts) ? formatUltimaTomaMicro(latestMeta.ts) : '';
 
+      let subTomasTimeHtml = '';
+      if (hasConfirmed && !pend) {
+        if (acum.n > 1 && lastTimeMicro) {
+          subTomasTimeHtml = `<span class="cont-sub-tomas">${acum.n}t</span><span class="cont-sub-time">· ${escapeHtml(lastTimeMicro)}</span>`;
+        } else if (acum.n > 1) {
+          subTomasTimeHtml = `<span class="cont-sub-tomas">${acum.n}t</span>`;
+        } else if (lastTimeMicro) {
+          subTomasTimeHtml = `<span class="cont-sub-time">${escapeHtml(lastTimeMicro)}</span>`;
+        }
+      } else if (hasConfirmed && pend) {
+        const tomasLabel = acum.n > 1 ? `${acum.n}t ` : '';
+        subTomasTimeHtml = `<span class="cont-sub-tomas">${tomasLabel}</span>${lastTimeMicro ? `<span class="cont-sub-time">· ${escapeHtml(lastTimeMicro)}</span>` : ''}`;
+      } else if (!hasConfirmed && pend && (pend.n > 1 || lastTimeMicro)) {
+        subTomasTimeHtml = `${pend.n > 1 ? `<span class="cont-val-pend${pend.hasError ? ' cont-val-err' : ''}" style="font-size:9.5px;">${pend.n}p</span>` : ''}${lastTimeMicro ? `<span class="cont-sub-time">${pend.n > 1 ? '· ' : ''}${escapeHtml(lastTimeMicro)}</span>` : ''}`;
+      }
+
+      const contOkCls = verStock ? 'cont-val-ok' : 'cont-val-ok cont-val-ok--simple';
+      const mobileDiffRowHtml = (verStock && diffInfo && diffInfo.level !== 'neutral')
+        ? `<div class="cont-mobile-diff-row"><span class="cont-sist-micro">Sist ${escapeHtml(Number.isFinite(sysNum) ? formatQty(sysNum) : sistText)}</span><span class="diff-badge diff-badge--${diffInfo.level}" title="${escapeHtml(diffInfo.tooltip)}">${escapeHtml(diffInfo.label)}</span></div>`
+        : '';
+
       let contHtml = '';
       if (hasConfirmed && !pend) {
-        let subParts = '';
-        if (acum.n > 1 && lastTimeMicro) {
-          subParts = `<div class="cont-sub-row"><span class="cont-sub-tomas">${acum.n}t</span><span class="cont-sub-time">· ${escapeHtml(lastTimeMicro)}</span></div>`;
-        } else if (acum.n > 1) {
-          subParts = `<div class="cont-sub-row"><span class="cont-sub-tomas">${acum.n}t</span></div>`;
-        } else if (lastTimeMicro) {
-          subParts = `<div class="cont-sub-row"><span class="cont-sub-time">${escapeHtml(lastTimeMicro)}</span></div>`;
-        }
-        contHtml = `<div class="cont-val-ok">${escapeHtml(formatQty(acum.t))}</div>${subParts}`;
+        contHtml = `<div class="${contOkCls}">${escapeHtml(formatQty(acum.t))}</div>${mobileDiffRowHtml}${subTomasTimeHtml ? `<div class="cont-sub-row cont-sub-row--pc-only">${subTomasTimeHtml}</div>` : ''}`;
       } else if (hasConfirmed && pend) {
         const pendIcon = pend.hasError ? '⚠' : '⏳';
         const errCls = pend.hasError ? ' cont-val-err' : '';
-        const tomasLabel = acum.n > 1 ? `${acum.n}t ` : '';
-        contHtml = `<div class="cont-val-ok">${escapeHtml(formatQty(acum.t))}</div><div class="cont-val-pend${errCls}" style="font-size:9.5px;">${tomasLabel}${pendIcon}+${escapeHtml(formatQty(pend.t))}</div>`;
+        contHtml = `<div class="${contOkCls}">${escapeHtml(formatQty(acum.t))}</div><div class="cont-val-pend${errCls}" style="font-size:9.5px;">${pendIcon}+${escapeHtml(formatQty(pend.t))}</div>${mobileDiffRowHtml}`;
       } else if (!hasConfirmed && pend) {
         const pendIcon = pend.hasError ? '⚠' : '⏳';
         const errCls = pend.hasError ? ' cont-val-err' : '';
-        const pendSub = pend.n > 1
-          ? `<div class="cont-val-pend${errCls}" style="font-size:9.5px;">${pend.n}p${lastTimeMicro ? ' · ' + escapeHtml(lastTimeMicro) : ''}</div>`
-          : (lastTimeMicro ? `<div class="cont-sub-row"><span class="cont-sub-time">${escapeHtml(lastTimeMicro)}</span></div>` : '');
-        contHtml = `<div class="cont-val-pend${errCls}">${pendIcon}${escapeHtml(formatQty(pend.t))}</div>${pendSub}`;
+        contHtml = `<div class="cont-val-pend${errCls}">${pendIcon}${escapeHtml(formatQty(pend.t))}</div>${mobileDiffRowHtml}${subTomasTimeHtml ? `<div class="cont-sub-row cont-sub-row--pc-only">${subTomasTimeHtml}</div>` : ''}`;
       } else {
         contHtml = '<div class="cont-val-empty">—</div>';
       }
 
-      const photoBtnHtml = item.ft === 1
-        ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver foto" class="row-photo-btn row-photo-btn--has">✓</button>`
-        : `<button type="button" data-action="take-photo" data-code="${escapeHtml(item.c)}" title="Tomar foto" class="row-photo-btn row-photo-btn--empty">📷</button>`;
+      const pcDiffCellHtml = verStock
+        ? ((diffInfo && diffInfo.level !== 'neutral')
+          ? `<td class="td-dif-pc"><span class="diff-badge diff-badge--${diffInfo.level}" title="${escapeHtml(diffInfo.tooltip)}">${escapeHtml(diffInfo.label)}</span></td>`
+          : '<td class="td-dif-pc"><span class="diff-badge diff-badge--neutral">—</span></td>')
+        : '';
+
+      const hasThumb = Boolean(item.ft === 1 && item.uf);
+      const thumbUrl = hasThumb ? getDriveThumbUrl(item.uf, 120) : '';
+      const thumbOnError = "this.remove();var b=this.parentNode;if(b){b.classList.remove('row-photo-btn--thumb','pc-prod-thumb-btn');b.classList.add('row-photo-btn','row-photo-btn--empty','is-fallback');var f=b.querySelector('.row-thumb-fallback');if(f)f.classList.remove('hidden');var k=b.querySelector('.row-thumb-check');if(k)k.remove();}";
+
+      const pcProdThumbHtml = thumbUrl
+        ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver o girar foto" class="pc-prod-thumb-btn"><img src="${escapeHtml(thumbUrl)}" alt="" class="row-thumb-img" width="40" height="40" loading="lazy" decoding="async" onerror="${thumbOnError}"><span class="row-thumb-fallback hidden" aria-hidden="true">📷</span></button>`
+        : '';
+
+      const mobileRightPhotoHtml = thumbUrl
+        ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver o girar foto" class="row-photo-btn row-photo-btn--thumb row-photo-btn--mobile-slot"><img src="${escapeHtml(thumbUrl)}" alt="" class="row-thumb-img" width="36" height="36" loading="lazy" decoding="async" onerror="${thumbOnError}"><span class="row-thumb-fallback hidden" aria-hidden="true">📷</span>${hasConfirmed ? '<span class="row-thumb-check" aria-hidden="true">✓</span>' : ''}</button>`
+        : (item.ft === 1
+          ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver foto" class="row-photo-btn row-photo-btn--has">✓</button>`
+          : `<button type="button" data-action="take-photo" data-code="${escapeHtml(item.c)}" title="Tomar foto" class="row-photo-btn row-photo-btn--empty">📷</button>`);
+
+      const pcActHtml = !thumbUrl
+        ? (item.ft === 1
+          ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver foto" class="row-photo-btn row-photo-btn--has">✓</button>`
+          : `<button type="button" data-action="take-photo" data-code="${escapeHtml(item.c)}" title="Tomar foto" class="row-photo-btn row-photo-btn--empty">📷</button>`)
+        : '';
 
       const quickSaveHtml = hasVoiceQty
         ? `<button type="button" data-action="quick-save-voice" data-code="${escapeHtml(item.c)}" title="Guardar directo" class="quick-voice-save-btn">✓${escapeHtml(formatQty(qtyNum))}</button>`
@@ -3797,21 +4011,33 @@ function renderTable(options = {}) {
           ? `<span class="micro-tag ${pend.hasError ? 'micro-tag-err' : 'micro-tag-pend'}">${pend.hasError ? '⚠' : '⏳'}</span>`
           : '');
 
+      const mobileMetaFootHtml = subTomasTimeHtml
+        ? `<div class="cont-meta-mobile">${subTomasTimeHtml}</div>`
+        : '';
+
       html += `
               <tr data-action="select-row" data-code="${escapeHtml(item.c)}" data-row-idx="${idx}" class="${rowCls}">
                 <td class="td-code-pc" title="${escapeHtml(item.c)}">${highlightSearchMatch(item.c, hlQuery)}</td>
                 <td>
-                  <div class="prod-desc line-clamp-2">
-                    ${isExactRow ? '<span class="exact-star">★</span>' : ''}${highlightSearchMatch(item.d, hlQuery)}
-                  </div>
-                  <div class="prod-meta">
-                    ${statusMicroBadge}
-                    ${mobileCodePrefixHtml}
-                    ${metaTrailHtml}
-                    ${item.a === 0 ? '<span class="micro-tag micro-tag-inact">INACT</span>' : ''}
-                    ${item.st === 0 ? '<span class="micro-tag micro-tag-maestro">M</span>' : ''}
+                  <div class="prod-cell-flex">
+                    ${pcProdThumbHtml}
+                    <div class="prod-cell-text">
+                      <div class="prod-desc line-clamp-2">
+                        ${isExactRow ? '<span class="exact-star">★</span>' : ''}${highlightSearchMatch(item.d, hlQuery)}
+                      </div>
+                      <div class="prod-meta">
+                        ${statusMicroBadge}
+                        ${mobileCodePrefixHtml}
+                        ${mobilePricePillHtml}
+                        ${metaTrailHtml}
+                        ${item.a === 0 ? '<span class="micro-tag micro-tag-inact">INACT</span>' : ''}
+                        ${item.st === 0 ? '<span class="micro-tag micro-tag-maestro">M</span>' : ''}
+                      </div>
+                      ${mobileMetaFootHtml}
+                    </div>
                   </div>
                 </td>
+                <td class="td-precio-pc">${priceText ? escapeHtml(priceText) : '<span class="td-precio-empty">—</span>'}</td>
                 ${verStock ? `<td class="td-sist">${escapeHtml(sistText)}</td>` : ''}
                 <td style="text-align:right;">
                   <div class="td-cont-inner">
@@ -3825,9 +4051,11 @@ function renderTable(options = {}) {
                     >
                       ${contHtml}
                     </button>
-                    ${photoBtnHtml}
+                    ${mobileRightPhotoHtml}
                   </div>
                 </td>
+                ${pcDiffCellHtml}
+                <td class="td-act-pc">${pcActHtml}</td>
               </tr>`;
     });
 
@@ -3998,6 +4226,38 @@ function updatePinnedLiveTotalsUI() {
     warnEl.classList.remove('hidden');
   } else {
     warnEl.classList.add('hidden');
+  }
+
+  // Alerta preventiva no bloqueante de posible error de tipeo / diferencia media (solo ver_stock === true)
+  const diffWarnEl = document.getElementById('pinned-diff-warning');
+  if (diffWarnEl) {
+    const canSeeStock = Boolean(state.session && state.session.ver_stock === true);
+    const shouldCheckDiff = canSeeStock && ev.hasValue && ev.isComplete && (ev.value !== 0 || ronda >= 2);
+    if (shouldCheckDiff) {
+      const acum = state.acumuladoMap[item.c];
+      const pendingByCode = getPendingByCode();
+      const pend = pendingByCode[item.c] || null;
+      const prevTotal = (acum && Number(acum.n) > 0 ? Number(acum.t) : 0) + (pend ? Number(pend.t) : 0);
+      const projectedTotal = roundNum(prevTotal + ev.value, 4);
+      const sysNum = getNumericSystemStock(item);
+      const activePrice = getItemActivePrice(item) || 0;
+      const cls = classifyCountDiff(projectedTotal, sysNum, activePrice);
+      if (cls.level === 'crit' || cls.level === 'med') {
+        const sign = cls.dif > 0 ? '+' : '';
+        const difStr = `${sign}${formatQty(cls.dif)}`;
+        const impactTxt = (cls.impact !== null && cls.impact > 0) ? ` · Impacto: S/ ${cls.impact.toFixed(2)}` : '';
+        diffWarnEl.className = `diff-warning-banner is-${cls.level}`;
+        diffWarnEl.textContent = cls.level === 'crit'
+          ? `⚠ Posible error de tipeo: Sistema ${formatQty(sysNum)} vs total ${formatQty(projectedTotal)} (${difStr})${impactTxt}. Verifica antes de guardar.`
+          : `Diferencia media: Sistema ${formatQty(sysNum)} vs total ${formatQty(projectedTotal)} (${difStr})${impactTxt}.`;
+      } else {
+        diffWarnEl.className = 'diff-warning-banner hidden';
+        diffWarnEl.textContent = '';
+      }
+    } else {
+      diffWarnEl.className = 'diff-warning-banner hidden';
+      diffWarnEl.textContent = '';
+    }
   }
 
   document.getElementById('pinned-total-display').textContent = displayVal;
@@ -7945,6 +8205,14 @@ function bindEvents() {
           audioTexto: vp ? vp.audioTexto : ''
         });
       }
+      return;
+    }
+    if (action === 'toggle-only-crit') {
+      e.stopPropagation();
+      state.filterOnlyCrit = !state.filterOnlyCrit;
+      state.resultLimit = getBatchStepForCurrentView();
+      state.pendingKbReset = true;
+      renderTable();
       return;
     }
     if (action === 'show-more') {

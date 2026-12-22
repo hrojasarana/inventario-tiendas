@@ -1034,29 +1034,40 @@ button:disabled {
 }
 
 .erp-table th.col-code-pc,
-.erp-table td.td-code-pc {
+.erp-table td.td-code-pc,
+.erp-table th.col-precio-pc,
+.erp-table td.td-precio-pc,
+.erp-table th.col-dif-pc,
+.erp-table td.td-dif-pc,
+.erp-table th.col-act-pc,
+.erp-table td.td-act-pc {
+  display: none;
+}
+
+.erp-table th.col-sist,
+.erp-table td.td-sist {
   display: none;
 }
 
 .erp-table th.col-sist {
-  width: 54px;
+  width: 56px;
   text-align: right;
   padding-right: 6px;
 }
 
 .erp-table th.col-sist-sup {
-  width: 68px;
+  width: 72px;
   text-align: right;
   padding-right: 6px;
 }
 
 .erp-table th.col-cont {
-  width: 106px;
+  width: 122px;
   text-align: right;
 }
 
 .erp-table th.col-cont-voice {
-  width: 128px;
+  width: 146px;
   text-align: right;
 }
 
@@ -1266,9 +1277,9 @@ button:disabled {
 .td-sist {
   text-align: right;
   padding-right: 6px !important;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
-  color: var(--text-faint);
+  color: #64748B;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -1277,27 +1288,54 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 5px;
+  gap: 6px;
 }
 
 .cont-cell-btn {
   min-width: 32px;
   text-align: right;
-  padding: 2px 4px;
+  padding: 2px 3px;
   border-radius: 7px;
   font-variant-numeric: tabular-nums;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
 }
 
 .cont-cell-btn:active {
   background: var(--bg-tonal);
 }
 
+/* CONT. separado visualmente de SIST. y DIF.: oscuro negrita tabular-nums */
 .cont-val-ok {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 800;
-  color: var(--ok);
-  line-height: 1.1;
+  color: #0F172A;
+  line-height: 1.08;
   font-variant-numeric: tabular-nums;
+}
+
+/* Cuando ver_stock === false, mantener tono verde/neutro simple sin delatar stock */
+.cont-val-ok--simple {
+  color: var(--ok);
+}
+
+.cont-mobile-diff-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  margin-top: 2px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.cont-sist-micro {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #64748B;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
 }
 
 .cont-sub-row {
@@ -1308,6 +1346,30 @@ button:disabled {
   line-height: 1.1;
   margin-top: 1px;
   white-space: nowrap;
+}
+
+.cont-sub-row--pc-only {
+  display: none;
+}
+
+.cont-meta-mobile {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.cont-meta-mobile .cont-sub-tomas {
+  font-size: 9.5px;
+}
+
+.cont-meta-mobile .cont-sub-time {
+  font-size: 9.5px;
 }
 
 .cont-sub-tomas {
@@ -1344,16 +1406,141 @@ button:disabled {
   color: #CBD5E1;
 }
 
-.row-photo-btn {
+/* Micro-pill de precio de venta (móvil < 900px) */
+.prod-price-pill-mobile {
   flex-shrink: 0;
-  width: 27px;
-  height: 27px;
+  display: inline-flex;
+  align-items: center;
+  background: #EFF6FF;
+  color: #1E3A8A;
+  font-weight: 700;
+  font-size: 9.5px;
+  line-height: 1.2;
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  border: 1px solid rgba(30, 58, 138, 0.14);
+}
+
+/* Semáforo de diferencias (DIF.) — SOLO visible cuando ver_stock === true */
+.diff-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.diff-badge--neutral {
+  color: #94A3B8;
+  background: transparent;
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.diff-badge--exact {
+  color: #065F46;
+  background: #ECFDF5;
+  border-color: #A7F3D0;
+}
+
+.diff-badge--near {
+  color: #0F766E;
+  background: #F0FDFA;
+  border-color: #99F6E4;
+}
+
+.diff-badge--low {
+  color: #92400E;
+  background: #FEF9C3;
+  border-color: #FDE047;
+}
+
+.diff-badge--med {
+  color: #9A3412;
+  background: #FFEDD5;
+  border-color: #FDBA74;
+}
+
+.diff-badge--crit {
+  color: #991B1B;
+  background: #FEE2E2;
+  border-color: #FCA5A5;
+}
+
+.diff-badge--neg-sys {
+  color: #475569;
+  background: #F8FAFC;
+  border: 1px dashed #B45309;
+  font-weight: 700;
+}
+
+/* Chip de filtro rápido "⚠ X revisar" junto a Mostrando X de Y */
+.crit-filter-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  font-size: 10px;
+  font-weight: 800;
+  color: #991B1B;
+  background: #FEE2E2;
+  border: 1px solid #FCA5A5;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: transform 0.1s ease, background-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.crit-filter-chip:hover {
+  background: #FECACA;
+}
+
+.crit-filter-chip.is-active {
+  background: #991B1B;
+  color: #FFFFFF;
+  border-color: #991B1B;
+  box-shadow: 0 1px 4px rgba(153, 27, 27, 0.25);
+}
+
+/* Contenedor flex interno de PRODUCTO en PC para miniatura 40x40 opcional */
+.prod-cell-flex {
+  display: block;
+  min-width: 0;
+}
+
+.prod-cell-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.pc-prod-thumb-btn {
+  display: none;
+}
+
+/* Botón derecho foto / miniatura en móvil (36x36px) */
+.row-photo-btn {
+  position: relative;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
   border-radius: 8px;
   font-size: 11.5px;
   font-weight: 750;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  padding: 0;
 }
 
 .row-photo-btn--has {
@@ -1365,6 +1552,50 @@ button:disabled {
 .row-photo-btn--empty {
   background: var(--bg-subtle);
   color: var(--text-secondary);
+}
+
+.row-photo-btn--thumb {
+  width: 36px;
+  height: 36px;
+  border-radius: 7px;
+  background: #F8FAFC;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  overflow: visible;
+}
+
+.row-thumb-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 6px;
+  object-fit: contain;
+  object-position: center;
+  display: block;
+  background: #F8FAFC;
+}
+
+.row-thumb-check {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #16A34A;
+  color: #FFFFFF;
+  font-size: 9px;
+  font-weight: 900;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid #FFFFFF;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.18);
+  pointer-events: none;
+}
+
+.row-thumb-fallback {
+  font-size: 12px;
+  line-height: 1;
 }
 
 .quick-voice-save-btn {
@@ -1888,6 +2119,29 @@ button:disabled {
   padding: 5px 9px;
   font-size: 11px;
   font-weight: 700;
+}
+
+/* Alerta preventiva no bloqueante de posible error de tipeo / diferencia media */
+.diff-warning-banner {
+  border-radius: 9px;
+  padding: 6px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  border: 1px solid transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.diff-warning-banner.is-crit {
+  background: #FEE2E2;
+  color: #991B1B;
+  border-color: #FCA5A5;
+}
+
+.diff-warning-banner.is-med {
+  background: #FFEDD5;
+  color: #9A3412;
+  border-color: #FDBA74;
 }
 
 /* Soft Tonal Chips (Condición & Zona) */
@@ -2839,17 +3093,17 @@ button:disabled {
     font-size: 21px;
   }
 
-  /* Dedicated CÓDIGO column on PC (>= 900px) */
+  /* Dedicated CÓDIGO, PRECIO, SIST., CONT., DIF., ACC. columns on PC (>= 900px) */
   .erp-table th.col-code-pc {
     display: table-cell;
-    width: 90px;
+    width: 84px;
     text-align: left;
     padding-right: 6px;
   }
 
   .erp-table td.td-code-pc {
     display: table-cell;
-    width: 90px;
+    width: 84px;
     padding-right: 6px;
     font-size: 12px;
     font-weight: 700;
@@ -2859,6 +3113,138 @@ button:disabled {
     overflow: hidden;
     text-overflow: ellipsis;
     text-align: left;
+  }
+
+  .erp-table th.col-precio-pc {
+    display: table-cell;
+    width: 78px;
+    text-align: right;
+    padding-right: 8px;
+  }
+
+  .erp-table td.td-precio-pc {
+    display: table-cell;
+    width: 78px;
+    text-align: right;
+    padding-right: 8px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #1E3A8A;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .td-precio-empty {
+    color: #CBD5E1;
+    font-weight: 500;
+  }
+
+  .erp-table th.col-sist,
+  .erp-table td.td-sist {
+    display: table-cell;
+  }
+
+  .erp-table th.col-sist {
+    width: 58px;
+  }
+
+  .erp-table th.col-sist-sup {
+    width: 72px;
+  }
+
+  .erp-table th.col-cont {
+    width: 78px;
+  }
+
+  .erp-table th.col-cont-voice {
+    width: 112px;
+  }
+
+  .erp-table th.col-dif-pc {
+    display: table-cell;
+    width: 86px;
+    text-align: right;
+    padding-right: 6px;
+  }
+
+  .erp-table td.td-dif-pc {
+    display: table-cell;
+    width: 86px;
+    text-align: right;
+    padding-right: 6px;
+    white-space: nowrap;
+  }
+
+  .erp-table th.col-act-pc {
+    display: table-cell;
+    width: 40px;
+    text-align: center;
+    padding-left: 4px;
+    padding-right: 8px;
+  }
+
+  .erp-table td.td-act-pc {
+    display: table-cell;
+    width: 40px;
+    text-align: center;
+    padding-left: 4px;
+    padding-right: 8px;
+    vertical-align: middle;
+  }
+
+  .diff-badge {
+    font-size: 10.5px;
+    padding: 2px 6px;
+  }
+
+  .cont-mobile-diff-row,
+  .cont-meta-mobile,
+  .prod-price-pill-mobile,
+  .row-photo-btn--mobile-slot {
+    display: none !important;
+  }
+
+  .cont-sub-row--pc-only {
+    display: flex;
+  }
+
+  .prod-cell-flex {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .pc-prod-thumb-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-radius: 8px;
+    background: #F8FAFC;
+    border: 1px solid rgba(15, 23, 42, 0.10);
+    overflow: hidden;
+    cursor: pointer;
+    transition: border-color 0.12s ease, transform 0.1s ease;
+  }
+
+  .pc-prod-thumb-btn:hover {
+    border-color: rgba(15, 23, 42, 0.28);
+  }
+
+  .pc-prod-thumb-btn:active {
+    transform: scale(0.96);
+  }
+
+  .pc-prod-thumb-btn .row-thumb-img {
+    border-radius: 7px;
+  }
+
+  .pc-prod-thumb-btn.is-fallback {
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
   }
 
   .prod-code-mobile-wrap {
@@ -2874,7 +3260,7 @@ button:disabled {
   }
 
   .erp-table td {
-    padding: 8px 12px;
+    padding: 7px 10px;
   }
 }
 
