@@ -3899,14 +3899,6 @@ function renderTable(options = {}) {
       const isExactRow = idx === 0 && res.topExact;
       const isPinnedRow = Boolean(state.pinned && state.pinned.item.c === item.c);
 
-      let rowCls = 'erp-row';
-      if (hasConfirmed) rowCls += ' row-counted';
-      else if (pend) rowCls += ' row-pending';
-      else if (isExactRow) rowCls += ' row-top-exact';
-      else if (item.st === 0) rowCls += ' row-maestro-only';
-      if (isPinnedRow) rowCls += ' row-selected';
-      if (idx === state.activeSearchIndex) rowCls += ' is-kb-active';
-
       const activePrice = getItemActivePrice(item);
       const priceText = activePrice !== null ? formatPrecioSoles(activePrice) : '';
       const mobilePricePillHtml = priceText
@@ -3935,6 +3927,24 @@ function renderTable(options = {}) {
       const diffInfo = (verStock && Number.isFinite(totalContado))
         ? classifyCountDiff(totalContado, sysNum, activePrice || 0)
         : null;
+
+      let rowCls = 'erp-row';
+      if (hasConfirmed) {
+        // Privacidad estricta: SOLO aplicar clases row-diff-* cuando ver_stock === true
+        if (verStock && diffInfo && diffInfo.level !== 'neutral') {
+          rowCls += ` row-diff-${diffInfo.level}`;
+        } else if (!verStock) {
+          rowCls += ' row-counted';
+        }
+      } else if (pend) {
+        rowCls += ' row-pending';
+      } else if (isExactRow) {
+        rowCls += ' row-top-exact';
+      } else if (item.st === 0) {
+        rowCls += ' row-maestro-only';
+      }
+      if (isPinnedRow) rowCls += ' row-selected';
+      if (idx === state.activeSearchIndex) rowCls += ' is-kb-active';
 
       const latestMeta = (hasConfirmed || pend) ? getLatestCountMetaForCode(item.c, pendingByCode) : null;
       const lastTimeMicro = (latestMeta && latestMeta.ts) ? formatUltimaTomaMicro(latestMeta.ts) : '';
@@ -3982,23 +3992,23 @@ function renderTable(options = {}) {
         : '';
 
       const hasThumb = Boolean(item.ft === 1 && item.uf);
-      const thumbUrl = hasThumb ? getDriveThumbUrl(item.uf, 120) : '';
-      const thumbOnError = "this.remove();var b=this.parentNode;if(b){b.classList.remove('row-photo-btn--thumb','pc-prod-thumb-btn');b.classList.add('row-photo-btn','row-photo-btn--empty','is-fallback');var f=b.querySelector('.row-thumb-fallback');if(f)f.classList.remove('hidden');var k=b.querySelector('.row-thumb-check');if(k)k.remove();}";
+      const thumbUrl = hasThumb ? getDriveThumbUrl(item.uf, 160) : '';
+      const thumbOnError = "this.remove();var b=this.parentNode;if(b){b.classList.add('is-fallback');var f=b.querySelector('.row-thumb-fallback');if(f)f.classList.remove('hidden');var k=b.querySelector('.row-thumb-check');if(k)k.remove();var w=b.parentNode;if(w)w.classList.add('thumb-failed');}";
 
       const pcProdThumbHtml = thumbUrl
-        ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver o girar foto" class="pc-prod-thumb-btn"><img src="${escapeHtml(thumbUrl)}" alt="" class="row-thumb-img" width="40" height="40" loading="lazy" decoding="async" onerror="${thumbOnError}"><span class="row-thumb-fallback hidden" aria-hidden="true">📷</span></button>`
+        ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver o girar foto" class="pc-prod-thumb-btn"><img src="${escapeHtml(thumbUrl)}" alt="" class="row-thumb-img" width="64" height="64" loading="lazy" decoding="async" onerror="${thumbOnError}"><span class="row-thumb-fallback hidden" aria-hidden="true">📷</span>${hasConfirmed ? '<span class="row-thumb-check" aria-hidden="true">✓</span>' : ''}</button>`
         : '';
-
-      const mobileRightPhotoHtml = thumbUrl
-        ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver o girar foto" class="row-photo-btn row-photo-btn--thumb row-photo-btn--mobile-slot"><img src="${escapeHtml(thumbUrl)}" alt="" class="row-thumb-img" width="36" height="36" loading="lazy" decoding="async" onerror="${thumbOnError}"><span class="row-thumb-fallback hidden" aria-hidden="true">📷</span>${hasConfirmed ? '<span class="row-thumb-check" aria-hidden="true">✓</span>' : ''}</button>`
-        : (item.ft === 1
-          ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver foto" class="row-photo-btn row-photo-btn--has">✓</button>`
-          : `<button type="button" data-action="take-photo" data-code="${escapeHtml(item.c)}" title="Tomar foto" class="row-photo-btn row-photo-btn--empty">📷</button>`);
 
       const pcActHtml = !thumbUrl
         ? (item.ft === 1
           ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver foto" class="row-photo-btn row-photo-btn--has">✓</button>`
           : `<button type="button" data-action="take-photo" data-code="${escapeHtml(item.c)}" title="Tomar foto" class="row-photo-btn row-photo-btn--empty">📷</button>`)
+        : '';
+
+      const mcbPhotoBtnHtml = !thumbUrl
+        ? (item.ft === 1
+          ? `<button type="button" data-action="view-photo" data-code="${escapeHtml(item.c)}" title="Ver foto" class="row-photo-btn row-photo-btn--has mcb-photo-btn">✓</button>`
+          : `<button type="button" data-action="take-photo" data-code="${escapeHtml(item.c)}" title="Tomar foto" class="row-photo-btn row-photo-btn--empty mcb-photo-btn">📷</button>`)
         : '';
 
       const quickSaveHtml = hasVoiceQty
@@ -4011,15 +4021,43 @@ function renderTable(options = {}) {
           ? `<span class="micro-tag ${pend.hasError ? 'micro-tag-err' : 'micro-tag-pend'}">${pend.hasError ? '⚠' : '⏳'}</span>`
           : '');
 
-      const mobileMetaFootHtml = subTomasTimeHtml
-        ? `<div class="cont-meta-mobile">${subTomasTimeHtml}</div>`
-        : '';
+      const sistMobileTxt = verStock ? (Number.isFinite(sysNum) ? formatQty(sysNum) : sistText) : '';
+      let mcbRightContent = '';
+      if (hasConfirmed) {
+        const pendAddHtml = pend
+          ? `<span class="cont-val-pend${pend.hasError ? ' cont-val-err' : ''}" style="font-size:10.5px;">${pend.hasError ? '⚠' : '⏳'}+${escapeHtml(formatQty(pend.t))}</span>`
+          : '';
+        if (verStock) {
+          mcbRightContent = `<span class="mcb-cont">${escapeHtml(formatQty(acum.t))}</span>${pendAddHtml}<span class="mcb-sist">Sist. ${escapeHtml(sistMobileTxt)}</span>${diffInfo && diffInfo.level !== 'neutral' ? `<span class="diff-badge diff-badge--${diffInfo.level}" title="${escapeHtml(diffInfo.tooltip)}">${escapeHtml(diffInfo.label)}</span>` : ''}`;
+        } else {
+          mcbRightContent = `<span class="mcb-cont mcb-cont--simple">${escapeHtml(formatQty(acum.t))}</span>${pendAddHtml}<span class="mcb-ok-check" aria-hidden="true">✓</span>`;
+        }
+      } else if (pend) {
+        const pendIcon = pend.hasError ? '⚠' : '⏳';
+        const errCls = pend.hasError ? ' cont-val-err' : '';
+        mcbRightContent = `<span class="cont-val-pend${errCls}">${pendIcon}${escapeHtml(formatQty(pend.t))}</span>${verStock ? `<span class="mcb-sist">Sist. ${escapeHtml(sistMobileTxt)}</span>${diffInfo && diffInfo.level !== 'neutral' ? `<span class="diff-badge diff-badge--${diffInfo.level}" title="${escapeHtml(diffInfo.tooltip)}">${escapeHtml(diffInfo.label)}</span>` : ''}` : ''}`;
+      } else if (verStock && Number.isFinite(sysNum)) {
+        mcbRightContent = `<span class="mcb-sist">Sist. ${escapeHtml(sistMobileTxt)}</span>`;
+      }
+
+      const mobileCardBottomHtml = `
+        <div class="mobile-card-bottom">
+          <div class="mcb-left">
+            ${mobilePricePillHtml}
+            ${subTomasTimeHtml ? `<span class="mcb-time">${subTomasTimeHtml}</span>` : ''}
+          </div>
+          <div class="mcb-right">
+            ${quickSaveHtml}
+            ${mcbRightContent}
+            ${mcbPhotoBtnHtml}
+          </div>
+        </div>`;
 
       html += `
               <tr data-action="select-row" data-code="${escapeHtml(item.c)}" data-row-idx="${idx}" class="${rowCls}">
                 <td class="td-code-pc" title="${escapeHtml(item.c)}">${highlightSearchMatch(item.c, hlQuery)}</td>
-                <td>
-                  <div class="prod-cell-flex">
+                <td class="td-prod-cell">
+                  <div class="prod-cell-flex${thumbUrl ? ' has-thumb' : ''}">
                     ${pcProdThumbHtml}
                     <div class="prod-cell-text">
                       <div class="prod-desc line-clamp-2">
@@ -4028,12 +4066,11 @@ function renderTable(options = {}) {
                       <div class="prod-meta">
                         ${statusMicroBadge}
                         ${mobileCodePrefixHtml}
-                        ${mobilePricePillHtml}
                         ${metaTrailHtml}
                         ${item.a === 0 ? '<span class="micro-tag micro-tag-inact">INACT</span>' : ''}
                         ${item.st === 0 ? '<span class="micro-tag micro-tag-maestro">M</span>' : ''}
                       </div>
-                      ${mobileMetaFootHtml}
+                      ${mobileCardBottomHtml}
                     </div>
                   </div>
                 </td>
@@ -4051,7 +4088,6 @@ function renderTable(options = {}) {
                     >
                       ${contHtml}
                     </button>
-                    ${mobileRightPhotoHtml}
                   </div>
                 </td>
                 ${pcDiffCellHtml}
