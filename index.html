@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=24">
+  <link rel="stylesheet" href="./styles.css?v=25">
 </head>
 
 <body>
@@ -149,13 +149,20 @@
               <kbd class="kbd-hint">F9</kbd>
             </button>
           </div>
-          <div id="desk-view-switch" class="desk-view-switch no-select" role="group" aria-label="Vista del catálogo en escritorio">
-            <button type="button" data-view-mode="list" class="desk-view-btn is-active" title="Vista lista">☰ Lista</button>
-            <button type="button" data-view-mode="grid2" class="desk-view-btn" title="Cuadrícula horizontal de 2 columnas">2</button>
-            <button type="button" data-view-mode="grid3" class="desk-view-btn" title="Cuadrícula de 3 columnas">3</button>
-            <button type="button" data-view-mode="grid4" class="desk-view-btn" title="Cuadrícula compacta de 4 columnas">4</button>
-            <button type="button" data-view-mode="grid6" class="desk-view-btn" title="Cuadrícula compacta de 6 columnas">6</button>
-            <button type="button" data-view-mode="grid8" class="desk-view-btn" title="Cuadrícula ultra-compacta de 8 columnas">8</button>
+          <div id="desk-view-switch" class="desk-view-switch no-select" role="group"
+            aria-label="Vista del catálogo en escritorio">
+            <button type="button" data-view-mode="list" class="desk-view-btn is-active" title="Vista lista">☰
+              Lista</button>
+            <button type="button" data-view-mode="grid2" class="desk-view-btn"
+              title="Cuadrícula horizontal de 2 columnas">2</button>
+            <button type="button" data-view-mode="grid3" class="desk-view-btn"
+              title="Cuadrícula de 3 columnas">3</button>
+            <button type="button" data-view-mode="grid4" class="desk-view-btn"
+              title="Cuadrícula compacta de 4 columnas">4</button>
+            <button type="button" data-view-mode="grid6" class="desk-view-btn"
+              title="Cuadrícula compacta de 6 columnas">6</button>
+            <button type="button" data-view-mode="grid8" class="desk-view-btn"
+              title="Cuadrícula ultra-compacta de 8 columnas">8</button>
           </div>
           <button type="button" id="btn-queue-pill" title="Conteos guardados en cola local pendientes de confirmar"
             class="queue-inline-badge tabular-nums hidden">
@@ -164,10 +171,14 @@
         </div>
 
         <div id="mobile-view-bar" class="mobile-view-bar no-select">
-          <div id="mobile-view-switch" class="mobile-view-switch" role="group" aria-label="Vista del catálogo en celular">
-            <button type="button" data-mob-view="tarjeta" class="mobile-view-btn is-active" title="Vista tarjeta compacta">☰ Tarjeta</button>
-            <button type="button" data-mob-view="grid2" class="mobile-view-btn" title="Cuadrícula de 2 columnas">▦ 2</button>
-            <button type="button" data-mob-view="ficha" class="mobile-view-btn" title="Vista ficha grande">▣ Ficha</button>
+          <div id="mobile-view-switch" class="mobile-view-switch" role="group"
+            aria-label="Vista del catálogo en celular">
+            <button type="button" data-mob-view="tarjeta" class="mobile-view-btn is-active"
+              title="Vista tarjeta compacta">☰ Tarjeta</button>
+            <button type="button" data-mob-view="grid2" class="mobile-view-btn" title="Cuadrícula de 2 columnas">▦
+              2</button>
+            <button type="button" data-mob-view="ficha" class="mobile-view-btn" title="Vista ficha grande">▣
+              Ficha</button>
           </div>
         </div>
       </div>
@@ -339,21 +350,38 @@
                 title="Mostrar u ocultar teclado numérico 123">123</button>
             </div>
 
-            <!-- Input compacto colapsable de 1 línea para Precio de Venta por Tienda (S/) -->
+            <!-- Input compacto colapsable de Precio de Venta por Tienda (S/) + búsqueda ref. mercado -->
             <div id="pinned-precio-box" class="precio-collapse-box hidden">
-              <span id="pinned-precio-store-label" class="precio-store-label">Precio T2</span>
-              <div id="pinned-precio-sup-switch" class="precio-sup-switch no-select hidden" role="group"
-                aria-label="Elegir tienda para precio">
-                <button type="button" data-price-store="TIENDA_2_FERRETERIA"
-                  class="precio-sup-chip is-active">T2</button>
-                <button type="button" data-price-store="TIENDA_4_PERFILES" class="precio-sup-chip">T4</button>
+              <div class="precio-main-row">
+                <span id="pinned-precio-store-label" class="precio-store-label">Precio T2</span>
+                <div id="pinned-precio-sup-switch" class="precio-sup-switch no-select hidden" role="group"
+                  aria-label="Elegir tienda para precio">
+                  <button type="button" data-price-store="TIENDA_2_FERRETERIA"
+                    class="precio-sup-chip is-active">T2</button>
+                  <button type="button" data-price-store="TIENDA_4_PERFILES" class="precio-sup-chip">T4</button>
+                </div>
+                <div class="precio-input-wrap">
+                  <span class="precio-prefix">S/</span>
+                  <input id="pinned-precio-input" type="text" inputmode="decimal" maxlength="12" autocomplete="off"
+                    placeholder="0.00" class="precio-slim-input tabular-nums">
+                </div>
+                <button type="button" id="btn-save-inline-precio" class="btn-save-precio-inline">Guardar S/</button>
               </div>
-              <div class="precio-input-wrap">
-                <span class="precio-prefix">S/</span>
-                <input id="pinned-precio-input" type="text" inputmode="decimal" maxlength="12" autocomplete="off"
-                  placeholder="0.00" class="precio-slim-input tabular-nums">
-              </div>
-              <button type="button" id="btn-save-inline-precio" class="btn-save-precio-inline">Guardar S/</button>
+              <details id="pinned-retail-search" class="retail-search-panel" open>
+                <summary class="retail-search-summary">
+                  <span>Buscar ref. de mercado (Perú / Arequipa)</span>
+                  <span id="pinned-retail-unit-badge" class="retail-unit-badge">Verificar x 1 UND</span>
+                </summary>
+                <div class="retail-search-body">
+                  <div class="retail-query-row">
+                    <input id="pinned-retail-query" type="text" autocomplete="off" spellcheck="false"
+                      placeholder="Editar texto de búsqueda..." class="retail-query-input">
+                    <button type="button" id="btn-pinned-retail-copy" class="retail-copy-btn">Copiar texto</button>
+                  </div>
+                  <div id="pinned-retail-chips" class="retail-chips-row"></div>
+                  <p id="pinned-retail-note" class="retail-micro-note">Ref. comercial — confirmar 1 UND y precio regular (sin tarjeta). No se autoguarda.</p>
+                </div>
+              </details>
             </div>
 
             <!-- Input delgado colapsable de 1 línea para observación opcional -->
@@ -544,12 +572,19 @@
       </div>
       <div id="modal-foto-view-actions" class="modal-actions modal-actions--foto">
         <button type="button" data-close-modal="modal-foto" class="btn-modal-secondary">Cerrar</button>
-        <button type="button" id="btn-modal-foto-edit" class="btn-modal-secondary btn-modal-foto-edit">↺ Girar / Editar</button>
-        <button type="button" id="btn-modal-foto-replace" class="btn-modal-primary btn-modal-accent">📷 Reemplazar</button>
+        <button type="button" id="btn-modal-foto-edit" class="btn-modal-secondary btn-modal-foto-edit">↺ Girar /
+          Editar</button>
+        <button type="button" id="btn-modal-foto-replace" class="btn-modal-primary btn-modal-accent">📷
+          Reemplazar</button>
       </div>
       <div id="modal-foto-edit-actions" class="modal-actions hidden">
         <button type="button" id="btn-modal-foto-cancel-edit" class="btn-modal-secondary">Cancelar</button>
-        <button type="button" id="btn-modal-foto-save-edit" class="btn-modal-primary btn-modal-ok">Guardar foto corregida</button>
+        <button type="button" id="btn-modal-foto-save-edit" class="btn-modal-primary btn-modal-ok">Guardar foto
+          corregida</button>
+      </div>
+      <div id="modal-foto-retail-wrap" class="modal-foto-retail-wrap hidden">
+        <span class="modal-foto-retail-label">Buscar ref. de precio</span>
+        <div id="modal-foto-retail-chips" class="retail-chips-row"></div>
       </div>
     </div>
   </div>
@@ -571,6 +606,21 @@
         <input id="input-precio-sugerido" type="number" step="0.01" min="0.01" inputmode="decimal" placeholder="0.00"
           class="input-control tabular-nums">
       </div>
+      <details id="modal-precio-retail-search" class="retail-search-panel" open>
+        <summary class="retail-search-summary">
+          <span>Buscar ref. de mercado (Perú / Arequipa)</span>
+          <span id="modal-precio-retail-unit-badge" class="retail-unit-badge">Verificar x 1 UND</span>
+        </summary>
+        <div class="retail-search-body">
+          <div class="retail-query-row">
+            <input id="modal-precio-retail-query" type="text" autocomplete="off" spellcheck="false"
+              placeholder="Editar texto de búsqueda..." class="retail-query-input">
+            <button type="button" id="btn-modal-precio-retail-copy" class="retail-copy-btn">Copiar texto</button>
+          </div>
+          <div id="modal-precio-retail-chips" class="retail-chips-row"></div>
+          <p id="modal-precio-retail-note" class="retail-micro-note">Ref. comercial — confirmar 1 UND y precio regular (sin tarjeta). No se autoguarda.</p>
+        </div>
+      </details>
       <div class="modal-actions">
         <button type="button" data-close-modal="modal-precio" class="btn-modal-secondary">Cancelar</button>
         <button type="button" id="btn-save-precio" class="btn-modal-primary">Guardar S/</button>
@@ -736,7 +786,8 @@
       <div class="report-filters-box">
         <div class="report-filter-row">
           <span class="field-label">Consulta</span>
-          <div id="informe-modo-fecha-chips" class="segmented-control report-seg" role="group" aria-label="Modo de fecha del reporte">
+          <div id="informe-modo-fecha-chips" class="segmented-control report-seg" role="group"
+            aria-label="Modo de fecha del reporte">
             <button type="button" data-modo-fecha="dia" class="filter-chip is-active">Un día (actual)</button>
             <button type="button" data-modo-fecha="rango" class="filter-chip">Rango de fechas</button>
           </div>
@@ -766,7 +817,8 @@
               <input id="rpt-fecha-hasta" type="date" class="input-control tabular-nums">
             </label>
           </div>
-          <p id="rpt-rango-error" class="alert-box alert-error hidden" style="margin:0;">La fecha "Desde" no puede ser mayor que "Hasta".</p>
+          <p id="rpt-rango-error" class="alert-box alert-error hidden" style="margin:0;">La fecha "Desde" no puede ser
+            mayor que "Hasta".</p>
         </div>
 
         <div class="report-filter-row">
@@ -891,10 +943,12 @@
         <div class="sin-precio-scope-box">
           <span class="field-label">Alcance de pendientes de valorar</span>
           <div id="sin-precio-alcance-chips" class="segmented-control report-seg" role="group">
-            <button type="button" data-alcance-sp="contados" class="filter-chip is-active">Solo contados en el reporte</button>
+            <button type="button" data-alcance-sp="contados" class="filter-chip is-active">Solo contados en el
+              reporte</button>
             <button type="button" data-alcance-sp="catalogo" class="filter-chip">Todo el catálogo de la tienda</button>
           </div>
-          <p id="sin-precio-scope-hint" class="field-hint" style="margin:2px 0 0;">Incluye foto, físico y columna en blanco para completar precios a mano o en Maestro.</p>
+          <p id="sin-precio-scope-hint" class="field-hint" style="margin:2px 0 0;">Incluye foto, físico y columna en
+            blanco para completar precios a mano o en Maestro.</p>
         </div>
         <button type="button" id="btn-export-sin-precio-pdf" class="btn-report-export btn-report-sinpr">
           🖨 PDF / Vista imprimible (A4 vertical)
@@ -911,7 +965,9 @@
 
       <div id="informe-actions-dashboard" class="report-export-actions hidden">
         <p class="field-hint" style="margin:0;line-height:1.35;">
-          Dashboard autónomo (sin CDN) en pestaña nueva con KPIs gerenciales, <strong>Cuadro 1 (Toma inicial por dispositivo)</strong>, <strong>Cuadro 2 (Auditoría de correcciones y precios)</strong>, gráfico horario SVG, Pareto por familia y exportación CSV / PDF A4 horizontal.
+          Dashboard autónomo (sin CDN) en pestaña nueva con KPIs gerenciales, <strong>Cuadro 1 (Toma inicial por
+            dispositivo)</strong>, <strong>Cuadro 2 (Auditoría de correcciones y precios)</strong>, gráfico horario SVG,
+          Pareto por familia y exportación CSV / PDF A4 horizontal.
         </p>
         <button type="button" id="btn-export-dashboard-open" class="btn-report-export btn-report-dashboard">
           📈 Abrir Dashboard Ejecutivo y Auditoría
@@ -942,7 +998,7 @@
     </div>
   </div>
 
-  <script src="./app.js?v=24"></script>
+  <script src="./app.js?v=25"></script>
 </body>
 
 </html>

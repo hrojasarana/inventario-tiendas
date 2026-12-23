@@ -660,6 +660,207 @@ function getDriveThumbUrl(urlOrId, size = 160) {
   return '';
 }
 
+function getProductSearchUnit(item) {
+  const raw = item && (item.u !== undefined ? item.u : item.unidad);
+  return String(raw || 'UND').trim() || 'UND';
+}
+
+function cleanProductSearchText(item) {
+  if (!item || typeof item !== 'object') return '';
+  let desc = String(item.d !== undefined ? item.d : (item.descripcion || '')).trim();
+  const rawCode = String(item.c !== undefined ? item.c : (item.codigo || '')).trim();
+  const rawFam = String(item.f !== undefined ? item.f : (item.familia || '')).trim();
+  const rawMarca = String(item.m !== undefined ? item.m : (item.marca || '')).trim();
+
+  const normSimple = (s) => String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const famCleanNorm = normSimple(rawFam).replace(/^[(\[]+|[)\]]+$/g, '').trim();
+  const internalParenRe = /\b(?:HERR|ACC|EPP|CAT|FAM|INT|STOCK|ZONA|COND|FERR|ELEC|ELECTR|PINT|GASF|ESTR|CONST|ALUM|ACER|CARP|CERRA|JARDIN|LIMP|SEGUR|OFIC|OTROS|VARIOS|GENER|IMPORT|NACIONAL|BODEGA|TIENDA|COD|NUEVO|USADO|BUENO|REGULAR|DANADO|VENCIDO|MERMA|S\/M|SIN MARCA)\b/;
+
+  desc = desc.replace(/\(([^)]*)\)/g, (full, inner) => {
+    const innerTrim = String(inner || '').trim();
+    if (!innerTrim || innerTrim === '-') return ' ';
+    const innerNorm = normSimple(innerTrim);
+    if (famCleanNorm && innerNorm === famCleanNorm) return ' ';
+    if (/^(?:S\/M|SM|S\.M\.|S\/MARCA|SIN MARCA|SIN_MARCA|GENERICO|N\/A|NA|NINGUNA|NINGUNO|-)$/.test(innerNorm)) return ' ';
+    if (!/\d/.test(innerTrim)) {
+      if (/[.,/]/.test(innerTrim) || internalParenRe.test(innerNorm)) return ' ';
+    }
+    return full;
+  });
+
+  if (rawCode && rawCode.length >= 2) {
+    const escCode = rawCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    desc = desc.replace(new RegExp(`(^|[\\s(\\[,;:]+)${escCode}(?=$|[\\s)\\],;:]+)`, 'gi'), '$1 ');
+  }
+
+  desc = desc
+    .replace(/[\[\]{}|\\<>~`^*#!?;,]+/g, ' ')
+    .replace(/[()]/g, ' ')
+    .replace(/(^|\s)[.:+\-/_]+(\s|$)/g, ' ')
+    .replace(/(?:\s*-\s*){2,}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const marcaNorm = normSimple(rawMarca);
+  const invalidMarca = !marcaNorm || /^(?:-|—|–|S\/M|SM|S\.M\.|S\/MARCA|SIN MARCA|SIN_MARCA|GENERICO|N\/A|NA|NINGUNA|NINGUNO|NO TIENE|VARIOS)$/.test(marcaNorm);
+
+  let result = desc;
+  if (!invalidMarca) {
+    const descNorm = normSimple(desc);
+    const escMarca = marcaNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const alreadyInDesc = new RegExp(`(^|\\s)${escMarca}(\\s|$)`).test(descNorm);
+    if (!alreadyInDesc) {
+      result = (desc ? `${desc} ${rawMarca}` : rawMarca).trim();
+    }
+  }
+
+  return result.replace(/\s+/g, ' ').trim();
+}
+
+function buildRetailSearchLinks(queryText, item) {
+  const cleanQ = String(queryText || '').replace(/\s+/g, ' ').trim();
+  if (!cleanQ) return [];
+
+  const q = encodeURIComponent(cleanQ);
+  const links = [
+    { key: 'google', label: 'Google Arequipa', title: 'Google (Arequipa)', url: `https://www.google.com/search?q=${q}+precio+Arequipa+soles` },
+    { key: 'promart', label: 'Promart', title: 'Promart', url: `https://www.google.com/search?q=site%3Apromart.pe+${q}` },
+    { key: 'sodimac', label: 'Sodimac/Maestro', title: 'Sodimac / Maestro', url: `https://www.google.com/search?q=site%3Asodimac.com.pe+${q}` },
+    { key: 'mercadolibre', label: 'Mercado Libre', title: 'Mercado Libre', url: `https://www.google.com/search?q=site%3Amercadolibre.com.pe+${q}` }
+  ];
+
+  const hasPhoto = Boolean(item && Number(item.ft) === 1 && String(item.uf || '').trim());
+  if (hasPhoto) {
+    const fotoGrande = getDriveThumbUrl(item.uf, 1000);
+    if (fotoGrande && /^https?:\/\//i.test(fotoGrande)) {
+      links.urlLens = `https://lens.google.com/uploadbyurl?url=${encodeURIComponent(fotoGrande)}`;
+      links.urlFotoGrande = fotoGrande;
+    }
+  }
+
+  return links;
+}
+
+function renderRetailSearchChips(containerEl, queryText, item, options = {}) {
+  if (!containerEl) return 0;
+  const { includeMercadoLibre = true, includeAbrirFoto = true } = options;
+  const links = buildRetailSearchLinks(queryText, item);
+  containerEl.innerHTML = '';
+
+  if (!links.length) {
+    const emptyEl = document.createElement('span');
+    emptyEl.className = 'retail-micro-note';
+    emptyEl.textContent = 'Escribe una palabra clave para generar los enlaces.';
+    containerEl.appendChild(emptyEl);
+    return 0;
+  }
+
+  let count = 0;
+  const makeLink = (label, url, extraClass = '') => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.className = 'retail-chip' + (extraClass ? ` ${extraClass}` : '');
+    a.textContent = label;
+    return a;
+  };
+
+  links.forEach((lk) => {
+    if (!includeMercadoLibre && lk.key === 'mercadolibre') return;
+    containerEl.appendChild(makeLink(lk.label, lk.url));
+    count += 1;
+  });
+
+  if (links.urlLens) {
+    containerEl.appendChild(makeLink('Lens (foto)', links.urlLens));
+    count += 1;
+  }
+  if (includeAbrirFoto && links.urlFotoGrande) {
+    containerEl.appendChild(makeLink('Abrir foto', links.urlFotoGrande, 'retail-chip--subtle'));
+    count += 1;
+  }
+
+  return count;
+}
+
+function copyRetailSearchText(text, btnEl) {
+  const value = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!value) {
+    showToast('No hay texto para copiar.');
+    return;
+  }
+
+  const showDone = () => {
+    if (!btnEl) return;
+    if (btnEl._copyTimer) clearTimeout(btnEl._copyTimer);
+    btnEl.textContent = 'Copiado';
+    btnEl.classList.add('is-copied');
+    btnEl._copyTimer = setTimeout(() => {
+      btnEl.textContent = 'Copiar texto';
+      btnEl.classList.remove('is-copied');
+    }, 1600);
+  };
+
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    navigator.clipboard.writeText(value).then(showDone).catch(() => {
+      fallbackCopyText(value, showDone);
+    });
+  } else {
+    fallbackCopyText(value, showDone);
+  }
+}
+
+function fallbackCopyText(value, onDone) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (typeof onDone === 'function') onDone();
+  } catch (_) {
+    showToast('No se pudo copiar el texto.');
+  }
+}
+
+function updateRetailSearchPanel(prefix, item, forceResetQuery = false) {
+  const queryEl = document.getElementById(`${prefix}-query`);
+  const chipsEl = document.getElementById(`${prefix}-chips`);
+  const badgeEl = document.getElementById(`${prefix}-unit-badge`);
+  const noteEl = document.getElementById(`${prefix}-note`);
+  if (!queryEl || !chipsEl) return;
+
+  if (!item) {
+    queryEl.value = '';
+    queryEl.dataset.codigo = '';
+    chipsEl.innerHTML = '';
+    return;
+  }
+
+  const unit = getProductSearchUnit(item);
+  if (badgeEl) badgeEl.textContent = `Verificar x 1 ${unit}`;
+  if (noteEl) noteEl.textContent = `Ref. comercial — confirmar 1 ${unit} y precio regular (sin tarjeta). No se autoguarda.`;
+
+  const code = String(item.c || '');
+  if (forceResetQuery || queryEl.dataset.codigo !== code) {
+    queryEl.dataset.codigo = code;
+    queryEl.value = cleanProductSearchText(item);
+  }
+
+  renderRetailSearchChips(chipsEl, queryEl.value, item, { includeMercadoLibre: true, includeAbrirFoto: true });
+}
+
 function getStoreMeta(almacen, rol) {
   if (rol === 'SUPERVISOR') {
     return {
@@ -4926,6 +5127,9 @@ function syncPinnedPrecioUI(focusInput = false) {
   btnPrecio.classList.toggle('is-open', isOpen);
   dotEl.classList.toggle('hidden', !hasUnsavedDraft);
   boxEl.classList.toggle('hidden', !isOpen);
+  if (isOpen) {
+    updateRetailSearchPanel('pinned-retail', state.pinned.item, false);
+  }
 
   storeLabelEl.textContent = isT4 ? 'Precio T4' : 'Precio T2';
   supSwitchEl.classList.toggle('hidden', !isSup);
@@ -6046,6 +6250,8 @@ function setPhotoEditorUiState({ editing = false, loadingText = '', isNew = fals
   const controlsEl = document.getElementById('modal-foto-editor-controls');
   const viewActionsEl = document.getElementById('modal-foto-view-actions');
   const editActionsEl = document.getElementById('modal-foto-edit-actions');
+  const retailWrapEl = document.getElementById('modal-foto-retail-wrap');
+  const retailChipsEl = document.getElementById('modal-foto-retail-chips');
   const saveBtn = document.getElementById('btn-modal-foto-save-edit');
   const cancelBtn = document.getElementById('btn-modal-foto-cancel-edit');
   const fitBtn = document.getElementById('btn-foto-fit-toggle');
@@ -6060,6 +6266,10 @@ function setPhotoEditorUiState({ editing = false, loadingText = '', isNew = fals
   if (controlsEl) controlsEl.classList.toggle('hidden', !editing || Boolean(loadingText));
   if (viewActionsEl) viewActionsEl.classList.toggle('hidden', editing);
   if (editActionsEl) editActionsEl.classList.toggle('hidden', !editing);
+  if (retailWrapEl) {
+    const hasRetailChips = Boolean(retailChipsEl && retailChipsEl.querySelector('a.retail-chip'));
+    retailWrapEl.classList.toggle('hidden', editing || !hasRetailChips);
+  }
 
   if (fitBtn) {
     const isCover = state.photoEditor.fitMode === 'cover';
@@ -6407,6 +6617,17 @@ function openPhotoViewerModal(codigo) {
   document.getElementById('modal-foto-title').textContent = `${item.c} · ${item.d}`;
   const fullUrl = item.uf ? (getDriveThumbUrl(item.uf, 1000) || item.uf) : '';
   document.getElementById('modal-foto-img').src = fullUrl;
+  const fotoRetailWrap = document.getElementById('modal-foto-retail-wrap');
+  const fotoRetailChips = document.getElementById('modal-foto-retail-chips');
+  if (fotoRetailWrap && fotoRetailChips) {
+    const chipCount = renderRetailSearchChips(
+      fotoRetailChips,
+      cleanProductSearchText(item),
+      item,
+      { includeMercadoLibre: false, includeAbrirFoto: false }
+    );
+    fotoRetailWrap.classList.toggle('hidden', chipCount === 0);
+  }
   openModal('modal-foto');
 }
 
@@ -6420,6 +6641,7 @@ function openSuggestPriceModal(codigo) {
   document.getElementById('modal-precio-actual').textContent =
     item.p !== undefined ? `Precio actual: S/ ${Number(item.p).toFixed(2)}` : 'Precio actual no disponible';
   document.getElementById('input-precio-sugerido').value = item.p > 0 ? Number(item.p).toFixed(2) : '';
+  updateRetailSearchPanel('modal-precio-retail', item, true);
   openModal('modal-precio');
 }
 
@@ -8637,12 +8859,14 @@ function buildSinPrecioPrintableHtml(report) {
     .sp-fam { color: #0369A1; font-weight: 700; }
     .sp-write-col { width: 108px; }
     .sp-dotted { border-bottom: 1.5px dotted #64748B; height: 22px; display: block; width: 100%; }
+    .sp-search-link { display: inline-block; margin-left: 4px; padding: 1px 4px; border: 1px solid #E2E8F0; border-radius: 4px; background: #FFFFFF; color: #0369A1; font-size: 7.5px; font-weight: 700; text-decoration: none; white-space: nowrap; vertical-align: middle; }
+    .sp-search-link:hover { background: #F8FAFC; border-color: #CBD5E1; }
     .sp-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0 12px; border-bottom: 1px solid #E2E8F0; margin-bottom: 12px; }
     .sp-btn { padding: 7px 14px; border-radius: 7px; border: 1px solid #CBD5E1; background: #92400E; color: #FFFFFF; font-weight: 700; font-size: 12px; cursor: pointer; }
     .sp-btn--sec { background: #F1F5F9; color: #0F172A; }
     @page { size: A4 portrait; margin: 9mm; }
     @media print {
-      .sp-toolbar { display: none !important; }
+      .sp-toolbar, .no-print { display: none !important; }
       .sp-tbl tr { page-break-inside: avoid; }
       body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     }
@@ -8666,11 +8890,24 @@ function buildSinPrecioPrintableHtml(report) {
         famFmt ? `<span class="sp-fam">${escapeHtml(famFmt)}</span>` : ''
       ].filter(Boolean).join(' · ');
 
+      const searchQ = cleanProductSearchText({
+        c: it.codigo,
+        d: it.descripcion,
+        m: it.marca,
+        f: it.familia,
+        u: it.unidad
+      });
+      const searchLinks = buildRetailSearchLinks(searchQ, it);
+      const googleAqLink = searchLinks.length ? searchLinks[0].url : '';
+      const searchAnchorHtml = googleAqLink
+        ? ` <a class="sp-search-link no-print" href="${escapeHtml(googleAqLink)}" target="_blank" rel="noopener noreferrer">Buscar S/</a>`
+        : '';
+
       rowsHtml += `
         <tr>
           ${fotoCell}
           <td><strong>${escapeHtml(it.codigo)}</strong></td>
-          <td>${escapeHtml(it.descripcion)}</td>
+          <td>${escapeHtml(it.descripcion)}${searchAnchorHtml}</td>
           <td>${marcaFam || '—'}</td>
           <td style="text-align:center;">${escapeHtml(it.unidad || 'UND')}</td>
           <td class="sp-num">${escapeHtml(formatQty(it.fisico_contado || 0))}</td>
@@ -10749,6 +10986,56 @@ function bindEvents() {
   });
 
   btnSaveInlinePrecio.addEventListener('click', submitInlineStorePrice);
+
+  const pinnedRetailQuery = document.getElementById('pinned-retail-query');
+  const pinnedRetailChips = document.getElementById('pinned-retail-chips');
+  const btnPinnedRetailCopy = document.getElementById('btn-pinned-retail-copy');
+  if (pinnedRetailQuery && pinnedRetailChips) {
+    pinnedRetailQuery.addEventListener('input', () => {
+      if (!state.pinned) return;
+      renderRetailSearchChips(pinnedRetailChips, pinnedRetailQuery.value, state.pinned.item, {
+        includeMercadoLibre: true,
+        includeAbrirFoto: true
+      });
+    });
+    pinnedRetailQuery.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        pinnedRetailQuery.blur();
+      }
+    });
+  }
+  if (btnPinnedRetailCopy && pinnedRetailQuery) {
+    btnPinnedRetailCopy.addEventListener('click', () => copyRetailSearchText(pinnedRetailQuery.value, btnPinnedRetailCopy));
+  }
+
+  const modalPrecioRetailQuery = document.getElementById('modal-precio-retail-query');
+  const modalPrecioRetailChips = document.getElementById('modal-precio-retail-chips');
+  const btnModalPrecioRetailCopy = document.getElementById('btn-modal-precio-retail-copy');
+  if (modalPrecioRetailQuery && modalPrecioRetailChips) {
+    modalPrecioRetailQuery.addEventListener('input', () => {
+      const item = state.modalPrecioCodigo ? state.catalogoMap.get(state.modalPrecioCodigo) : null;
+      renderRetailSearchChips(modalPrecioRetailChips, modalPrecioRetailQuery.value, item, {
+        includeMercadoLibre: true,
+        includeAbrirFoto: true
+      });
+    });
+    modalPrecioRetailQuery.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        modalPrecioRetailQuery.blur();
+      }
+    });
+  }
+  if (btnModalPrecioRetailCopy && modalPrecioRetailQuery) {
+    btnModalPrecioRetailCopy.addEventListener('click', () => copyRetailSearchText(modalPrecioRetailQuery.value, btnModalPrecioRetailCopy));
+  }
 
   // --- Toggle Teclado Numérico 123 / ⌨ (preserva state.pinned.expr) ---
   document.getElementById('btn-toggle-keypad').addEventListener('click', () => {
