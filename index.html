@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=23">
+  <link rel="stylesheet" href="./styles.css?v=24">
 </head>
 
 <body>
@@ -836,13 +836,14 @@
 
       <p id="informe-error" class="alert-box alert-error hidden"></p>
 
-      <!-- Selector de 4 informes: 1. Compacto, 2. Consolidado con Foto, 3. Catálogo Móvil / Fichas, 4. Sin Precio -->
+      <!-- Selector de 5 informes: 1. Compacto, 2. Consolidado con Foto, 3. Catálogo Móvil / Fichas, 4. Sin Precio, 5. Dashboard -->
       <div id="informe-tipo-tabs" class="segmented-control report-tipo-tabs" role="tablist">
         <button type="button" data-tipo-informe="compacto" class="filter-chip">1. Compacto</button>
         <button type="button" data-tipo-informe="consolidado" class="filter-chip is-active">2. Consolidado c/
           Foto</button>
         <button type="button" data-tipo-informe="catalogo" class="filter-chip">3. Catálogo / Fichas</button>
         <button type="button" data-tipo-informe="sin_precio" class="filter-chip">4. Sin Precio</button>
+        <button type="button" data-tipo-informe="dashboard" class="filter-chip">5. Dashboard</button>
       </div>
 
       <!-- Acciones según tipo de informe -->
@@ -907,6 +908,15 @@
           </button>
         </div>
       </div>
+
+      <div id="informe-actions-dashboard" class="report-export-actions hidden">
+        <p class="field-hint" style="margin:0;line-height:1.35;">
+          Dashboard autónomo (sin CDN) en pestaña nueva con KPIs gerenciales, <strong>Cuadro 1 (Toma inicial por dispositivo)</strong>, <strong>Cuadro 2 (Auditoría de correcciones y precios)</strong>, gráfico horario SVG, Pareto por familia y exportación CSV / PDF A4 horizontal.
+        </p>
+        <button type="button" id="btn-export-dashboard-open" class="btn-report-export btn-report-dashboard">
+          📈 Abrir Dashboard Ejecutivo y Auditoría
+        </button>
+      </div>
     </div>
   </div>
 
@@ -932,7 +942,7 @@
     </div>
   </div>
 
-  <script src="./app.js?v=23"></script>
+  <script src="./app.js?v=24"></script>
 </body>
 
 </html>

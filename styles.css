@@ -5648,19 +5648,25 @@ button:disabled {
   box-shadow: 0 2px 0 #075985;
 }
 
+.btn-report-dashboard {
+  background: #0F766E;
+  color: #FFFFFF;
+  box-shadow: 0 2px 0 #115E59;
+}
+
 .report-tipo-tabs {
   width: 100%;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
 }
 
 .report-tipo-tabs .filter-chip {
-  font-size: 10.5px;
+  font-size: 10px;
   padding: 0 4px;
   white-space: nowrap;
 }
 
-@media (max-width: 520px) {
+@media (max-width: 600px) {
   .report-tipo-tabs {
     grid-template-columns: repeat(2, 1fr);
   }

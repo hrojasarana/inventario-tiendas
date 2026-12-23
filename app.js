@@ -7272,10 +7272,12 @@ function syncInformeControlsUI() {
   const actCons = document.getElementById('informe-actions-consolidado');
   const actCat = document.getElementById('informe-actions-catalogo');
   const actSp = document.getElementById('informe-actions-sin-precio');
+  const actDash = document.getElementById('informe-actions-dashboard');
   if (actComp) actComp.classList.toggle('hidden', tipoInf !== 'compacto');
   if (actCons) actCons.classList.toggle('hidden', tipoInf !== 'consolidado');
   if (actCat) actCat.classList.toggle('hidden', tipoInf !== 'catalogo');
   if (actSp) actSp.classList.toggle('hidden', tipoInf !== 'sin_precio');
+  if (actDash) actDash.classList.toggle('hidden', tipoInf !== 'dashboard');
 
   const alcSp = state.informe.alcanceSinPrecio === 'catalogo' ? 'catalogo' : 'contados';
   document.querySelectorAll('#sin-precio-alcance-chips [data-alcance-sp]').forEach((btn) => {
@@ -7304,7 +7306,8 @@ function syncInformeControlsUI() {
       'btn-export-xlsx', 'btn-export-pdf', 'btn-export-csv',
       'btn-export-compacto-pdf', 'btn-export-compacto-xlsx', 'btn-export-csv-compacto',
       'btn-export-catalogo-comercial', 'btn-export-catalogo-open', 'btn-export-catalogo-html',
-      'btn-export-sin-precio-pdf', 'btn-export-sin-precio-xlsx', 'btn-export-sin-precio-csv'
+      'btn-export-sin-precio-pdf', 'btn-export-sin-precio-xlsx', 'btn-export-sin-precio-csv',
+      'btn-export-dashboard-open'
     ].forEach((id) => {
       const btn = document.getElementById(id);
       if (btn) btn.disabled = blockExport;
@@ -7502,7 +7505,8 @@ function setInformeExportButtonsBusy(busy, activeBtnId = '', busyLabel = '') {
     'btn-export-catalogo-html': '⬇ Descargar HTML (WhatsApp)',
     'btn-export-sin-precio-pdf': '🖨 PDF / Vista imprimible (A4 vertical)',
     'btn-export-sin-precio-xlsx': '📥 Excel (.xlsx)',
-    'btn-export-sin-precio-csv': '📄 CSV (Maestro)'
+    'btn-export-sin-precio-csv': '📄 CSV (Maestro)',
+    'btn-export-dashboard-open': '📈 Abrir Dashboard Ejecutivo y Auditoría'
   };
   Object.keys(defaults).forEach((id) => {
     const btn = document.getElementById(id);
@@ -8879,6 +8883,870 @@ async function exportSinPrecioCsv() {
 }
 
 /* ============================================================================
+ * 12.D. INFORME 5: DASHBOARD EJECUTIVO Y AUDITORÍA (HTML AUTÓNOMO SIN CDN)
+ * ============================================================================ */
+
+function buildDashboardAuditoriaHtml(data) {
+  const safeJson = JSON.stringify(data || {})
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+  const meta = (data && data.meta) ? data.meta : {};
+  const titleTxt = `Dashboard Auditoría — ${meta.tienda || 'Tienda'} — ${meta.etiqueta_periodo || ''}`;
+  const escT = (v) => String(v === undefined || v === null ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  return `<!DOCTYPE html>
+<html lang="es-PE">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>${escT(titleTxt)}</title>
+<style>
+  :root {
+    --bg: #F8FAFC;
+    --card: #FFFFFF;
+    --border: #E2E8F0;
+    --border-strong: #CBD5E1;
+    --text: #0F172A;
+    --muted: #64748B;
+    --subtle: #475569;
+    --emerald: #059669;
+    --emerald-bg: #ECFDF5;
+    --teal: #0F766E;
+    --teal-bg: #F0FDFA;
+    --amber: #B45309;
+    --amber-bg: #FFFBEB;
+    --orange: #C2410C;
+    --orange-bg: #FFF7ED;
+    --red: #B91C1C;
+    --red-bg: #FEF2F2;
+    --slate: #334155;
+    --slate-bg: #F1F5F9;
+    --blue: #1D4ED8;
+    --blue-bg: #EFF6FF;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .num { font-variant-numeric: tabular-nums; }
+  .wrap { max-width: 1360px; margin: 0 auto; padding: 14px 16px 32px; }
+  .topbar {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  .brand-title { font-size: 18px; font-weight: 800; letter-spacing: -0.02em; margin: 0; color: var(--text); }
+  .brand-meta { font-size: 12px; color: var(--muted); margin-top: 3px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    border: 1px solid var(--border); background: var(--slate-bg); color: var(--slate);
+  }
+  .pill-ok { background: var(--emerald-bg); color: var(--emerald); border-color: #A7F3D0; }
+  .pill-warn { background: var(--amber-bg); color: var(--amber); border-color: #FDE68A; }
+  .pill-err { background: var(--red-bg); color: var(--red); border-color: #FECACA; }
+  .pill-teal { background: var(--teal-bg); color: var(--teal); border-color: #99F6E4; }
+  .pill-blue { background: var(--blue-bg); color: var(--blue); border-color: #BFDBFE; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  button.btn {
+    border: 1px solid var(--border-strong); background: var(--card); color: var(--text);
+    padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  button.btn:hover { background: var(--slate-bg); }
+  button.btn-primary { background: var(--slate); color: #FFFFFF; border-color: var(--slate); }
+  button.btn-primary:hover { background: #1E293B; }
+  button.btn-teal { background: var(--teal); color: #FFFFFF; border-color: var(--teal); }
+  button.btn-teal:hover { background: #115E59; }
+  .nav-tabs {
+    display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px;
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 6px;
+  }
+  .tab-btn {
+    border: 1px solid transparent; background: transparent; color: var(--subtle);
+    padding: 7px 12px; border-radius: 7px; font-size: 12px; font-weight: 700; cursor: pointer;
+  }
+  .tab-btn:hover { background: var(--slate-bg); }
+  .tab-btn.active { background: var(--text); color: #FFFFFF; }
+  .section { display: none; }
+  .section.active, body.show-all .section { display: block; margin-bottom: 18px; }
+  .section-head {
+    display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px;
+    margin: 4px 0 10px; padding-bottom: 6px; border-bottom: 2px solid var(--border);
+  }
+  .section-title { font-size: 15px; font-weight: 800; margin: 0; color: var(--text); }
+  .section-sub { font-size: 11.5px; color: var(--muted); }
+  .kpi-grid {
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px;
+  }
+  .kpi-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .kpi-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+  @media (max-width: 1050px) {
+    .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .kpi-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 600px) {
+    .kpi-grid, .kpi-grid-4, .kpi-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px 14px; margin-bottom: 12px; break-inside: avoid;
+  }
+  .kpi-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 11px 12px; break-inside: avoid;
+  }
+  .kpi-lbl { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+  .kpi-val { font-size: 20px; font-weight: 800; color: var(--text); margin: 4px 0 2px; line-height: 1.15; }
+  .kpi-val.ok { color: var(--emerald); }
+  .kpi-val.warn { color: var(--amber); }
+  .kpi-val.err { color: var(--red); }
+  .kpi-val.teal { color: var(--teal); }
+  .kpi-sub { font-size: 11px; color: var(--subtle); }
+  .notice {
+    border-radius: 9px; padding: 9px 12px; font-size: 12px; margin-bottom: 10px;
+    border: 1px solid var(--border); background: var(--slate-bg); color: var(--slate);
+  }
+  .notice-warn { background: var(--amber-bg); border-color: #FDE68A; color: #92400E; }
+  .notice-info { background: var(--blue-bg); border-color: #BFDBFE; color: #1E3A8A; }
+  .notice-err { background: var(--red-bg); border-color: #FECACA; color: #991B1B; }
+  .health-bar {
+    height: 14px; border-radius: 999px; overflow: hidden; display: flex; background: var(--slate-bg);
+    border: 1px solid var(--border); margin: 8px 0;
+  }
+  .health-seg { height: 100%; }
+  .legend-row { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11.5px; color: var(--subtle); }
+  .legend-dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 4px; vertical-align: middle; }
+  .action-item {
+    display: flex; gap: 10px; align-items: flex-start; padding: 9px 10px;
+    border: 1px solid var(--border); border-radius: 8px; background: #FFFFFF; margin-bottom: 7px;
+    break-inside: avoid;
+  }
+  .action-badge {
+    flex-shrink: 0; font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 6px;
+    text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .ab-ALTA { background: var(--red-bg); color: var(--red); border: 1px solid #FECACA; }
+  .ab-MEDIA { background: var(--amber-bg); color: var(--amber); border: 1px solid #FDE68A; }
+  .ab-BAJA { background: var(--slate-bg); color: var(--slate); border: 1px solid var(--border-strong); }
+  .ab-OK { background: var(--emerald-bg); color: var(--emerald); border: 1px solid #A7F3D0; }
+  .card-head {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+    margin-bottom: 10px;
+  }
+  .card-title { font-size: 13.5px; font-weight: 800; margin: 0; color: var(--text); }
+  .filter-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
+  .chip {
+    border: 1px solid var(--border-strong); background: var(--card); color: var(--subtle);
+    padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 700; cursor: pointer;
+  }
+  .chip.active { background: var(--text); color: #FFFFFF; border-color: var(--text); }
+  .chip-teal.active { background: var(--teal); border-color: var(--teal); color: #FFFFFF; }
+  input.search-box {
+    border: 1px solid var(--border-strong); border-radius: 7px; padding: 5px 9px;
+    font-size: 12px; min-width: 190px; background: #FFFFFF; color: var(--text);
+  }
+  .tbl-wrap { overflow-x: auto; width: 100%; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th {
+    background: var(--slate-bg); color: var(--slate); font-weight: 800; text-align: left;
+    padding: 7px 8px; border-bottom: 1px solid var(--border-strong); font-size: 11px; white-space: nowrap;
+  }
+  td {
+    padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top;
+  }
+  tr:last-child td { border-bottom: none; }
+  tr.row-diff { background: #FFFBEB; }
+  tr.row-crit { background: #FEF2F2; }
+  .ta-r { text-align: right; }
+  .ta-c { text-align: center; }
+  .muted { color: var(--muted); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
+  .bar-track { height: 10px; background: var(--slate-bg); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+  .bar-fill { height: 100%; border-radius: 999px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+  .svg-box { width: 100%; overflow-x: auto; }
+  .print-only { display: none; }
+  @page { size: A4 landscape; margin: 8mm; }
+  @media print {
+    body { background: #FFFFFF; font-size: 10.5px; }
+    .wrap { max-width: none; padding: 0; }
+    .no-print { display: none !important; }
+    .print-only { display: block !important; }
+    .section { display: block !important; margin-bottom: 12px; page-break-inside: auto; }
+    .card, .kpi-card, .action-item, tr { break-inside: avoid; page-break-inside: avoid; }
+    .topbar { border: none; border-bottom: 2px solid #0F172A; border-radius: 0; padding: 0 0 8px; margin-bottom: 10px; }
+    .kpi-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+    .kpi-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+    .kpi-card { padding: 7px 8px; }
+    .kpi-val { font-size: 15px; }
+    th, td { padding: 4px 5px; font-size: 9.5px; }
+    .tbl-wrap { overflow: visible; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div>
+      <h1 class="brand-title">Dashboard Ejecutivo y Auditoría</h1>
+      <div id="meta-line" class="brand-meta"></div>
+    </div>
+    <div class="actions no-print">
+      <button type="button" class="btn" id="btn-csv-c1">⬇ CSV Cuadro 1</button>
+      <button type="button" class="btn" id="btn-csv-c2">⬇ CSV Cuadro 2</button>
+      <button type="button" class="btn btn-primary" id="btn-print-all">🖨 Imprimir / Guardar PDF (Todo)</button>
+    </div>
+  </header>
+
+  <nav class="nav-tabs no-print" id="nav-tabs" role="tablist">
+    <button type="button" class="tab-btn active" data-sec="ejecutivo">1. Ejecutivo</button>
+    <button type="button" class="tab-btn" data-sec="auditoria">2. Dispositivos y Auditoría</button>
+    <button type="button" class="tab-btn" data-sec="contable">3. Inventarios y Contable</button>
+    <button type="button" class="tab-btn" data-sec="logistica">4. Logística y Calidad ISO</button>
+    <button type="button" class="tab-btn" data-sec="todo">Ver Todo</button>
+  </nav>
+
+  <!-- SECCIÓN 1: EJECUTIVO -->
+  <section id="sec-ejecutivo" class="section active">
+    <div class="section-head">
+      <h2 class="section-title">1. Resumen Ejecutivo (Gerencia)</h2>
+      <span class="section-sub" id="exec-sub"></span>
+    </div>
+    <div id="exec-kpis" class="kpi-grid"></div>
+    <div class="card">
+      <div class="card-head">
+        <h3 class="card-title">Semáforo de salud del inventario</h3>
+        <span class="muted" id="health-label"></span>
+      </div>
+      <div id="health-bar" class="health-bar"></div>
+      <div id="health-legend" class="legend-row"></div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h3 class="card-title">Acciones prioritarias hoy</h3>
+        <span class="muted">Derivadas únicamente de los registros reales del periodo</span>
+      </div>
+      <div id="acciones-list"></div>
+    </div>
+  </section>
+
+  <!-- SECCIÓN 2: DISPOSITIVOS Y AUDITORÍA -->
+  <section id="sec-auditoria" class="section">
+    <div class="section-head">
+      <h2 class="section-title">2. Dispositivos y Auditoría</h2>
+      <span class="section-sub">Llave de actor: <span class="mono">device_id</span> (fallback honesto <span class="mono">sin_id</span> si falta en filas antiguas)</span>
+    </div>
+    <div id="audit-notices"></div>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h3 class="card-title">Cuadro 1 — Toma inicial por dispositivo</h3>
+          <div class="muted" style="font-size:11px;">Horas activas descuentan brechas &gt; 30 min entre tomas consecutivas del mismo equipo.</div>
+        </div>
+        <div class="no-print" id="c1-mode-wrap" style="display:none;gap:5px;">
+          <button type="button" class="chip active" data-c1mode="fecha">Por fecha + equipo</button>
+          <button type="button" class="chip" data-c1mode="acum">Acumulado rango</button>
+        </div>
+      </div>
+      <div class="tbl-wrap" id="cuadro1-wrap"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3 class="card-title">Actividad por hora del día (barras apiladas por dispositivo)</h3>
+        <div id="hora-legend" class="legend-row"></div>
+      </div>
+      <div class="svg-box" id="hora-chart"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h3 class="card-title">Cuadro 2 — Correcciones, anulaciones, tomas cruzadas y precios</h3>
+          <div class="muted" id="c2-stats" style="font-size:11px;"></div>
+        </div>
+      </div>
+      <div class="filter-bar no-print">
+        <button type="button" class="chip chip-teal active" data-c2dev="distinto">Solo distinto dispositivo</button>
+        <button type="button" class="chip" data-c2dev="mismo">Mismo equipo</button>
+        <button type="button" class="chip" data-c2dev="todos">Todos</button>
+        <span style="width:1px;height:18px;background:var(--border-strong);margin:0 2px;"></span>
+        <button type="button" class="chip active" data-c2tipo="CORRECCION_CANT">Cantidad</button>
+        <button type="button" class="chip active" data-c2tipo="ANULACION">Anulación</button>
+        <button type="button" class="chip active" data-c2tipo="TOMA_CRUZADA">Cruzada</button>
+        <button type="button" class="chip active" data-c2tipo="PRECIO_EDITADO">Precio</button>
+        <input type="search" id="c2-search" class="search-box" placeholder="Filtrar código, equipo, usuario...">
+      </div>
+      <div class="tbl-wrap" id="cuadro2-wrap"></div>
+    </div>
+  </section>
+
+  <!-- SECCIÓN 3: INVENTARIOS Y CONTABLE -->
+  <section id="sec-contable" class="section">
+    <div class="section-head">
+      <h2 class="section-title">3. Inventarios y Contable</h2>
+      <span class="section-sub">Valorizado P.V. Ref. — NO costo contable PCGE 20 / Kardex 13.1</span>
+    </div>
+    <div id="contable-content"></div>
+  </section>
+
+  <!-- SECCIÓN 4: LOGÍSTICA, INDUSTRIAL Y CALIDAD ISO -->
+  <section id="sec-logistica" class="section">
+    <div class="section-head">
+      <h2 class="section-title">4. Logística, Industrial y Calidad ISO</h2>
+      <span class="section-sub">Pareto por (FAMILIA), condición, zonas, calidad de catálogo y controles de integridad</span>
+    </div>
+    <div id="logistica-content"></div>
+  </section>
+</div>
+
+<script>
+(function(){
+  const D = ${safeJson};
+  const META = D.meta || {};
+  const RES = D.resumen_ejecutivo || {};
+  const VER_STOCK = META.ver_stock === true;
+
+  function esc(v){
+    return String(v === undefined || v === null ? '' : v)
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+  function fmtQty(n){
+    const x = Number(n);
+    if(!Number.isFinite(x)) return '0';
+    return x.toLocaleString('es-PE', { maximumFractionDigits: 4 });
+  }
+  function fmtSoles(n){
+    const x = Number(n);
+    if(!Number.isFinite(x)) return '—';
+    const abs = Math.abs(x).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return (x < 0 ? '-S/ ' : 'S/ ') + abs;
+  }
+  function fmtPct(n){
+    const x = Number(n);
+    if(!Number.isFinite(x)) return '0%';
+    return x.toFixed(1) + '%';
+  }
+  function escCsv(v){
+    if(v === undefined || v === null) return '';
+    const s = String(v);
+    return /["\\r\\n,]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s;
+  }
+  function dlCsv(filename, rows){
+    const csv = '\\uFEFF' + rows.map(r => r.map(escCsv).join(',')).join('\\r\\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  // Meta Header
+  const metaEl = document.getElementById('meta-line');
+  metaEl.innerHTML = [
+    '<span class="pill pill-blue">' + esc(META.tienda || '') + '</span>',
+    '<span class="pill">Bloque: ' + esc(META.bloque || '—') + '</span>',
+    '<span class="pill pill-teal">' + esc(META.etiqueta_periodo || '—') + '</span>',
+    '<span class="pill">' + (VER_STOCK ? 'Stock sistema: VISIBLE' : 'Conteo ciego (sin stock sistema)') + '</span>',
+    '<span class="pill">Rol: ' + esc(META.rol || '') + '</span>',
+    '<span class="muted">Generado: ' + esc(META.generado_en || '') + '</span>'
+  ].join(' ');
+
+  // Navegación por pestañas
+  const tabs = document.querySelectorAll('#nav-tabs .tab-btn');
+  const sections = document.querySelectorAll('.section');
+  tabs.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const sec = btn.getAttribute('data-sec');
+      tabs.forEach(b => b.classList.toggle('active', b === btn));
+      if(sec === 'todo'){
+        document.body.classList.add('show-all');
+      } else {
+        document.body.classList.remove('show-all');
+        sections.forEach(s => s.classList.toggle('active', s.id === 'sec-' + sec));
+      }
+    });
+  });
+
+  document.getElementById('btn-print-all').addEventListener('click', () => {
+    document.body.classList.add('show-all');
+    setTimeout(() => window.print(), 60);
+  });
+  window.addEventListener('beforeprint', () => document.body.classList.add('show-all'));
+
+  // ==================== SECCIÓN 1: EJECUTIVO ====================
+  document.getElementById('exec-sub').textContent = META.nota_valorizado || '';
+  const kpiCards = [
+    { lbl: 'Avance Catálogo', val: fmtPct(RES.pct_avance), sub: fmtQty(RES.skus_contados) + ' / ' + fmtQty(RES.skus_catalogo) + ' SKUs', cls: RES.pct_avance >= 80 ? 'ok' : (RES.pct_avance >= 40 ? 'warn' : '') },
+    { lbl: 'Valorizado P.V. Ref.', val: fmtSoles(RES.valorizado_pv_ref), sub: fmtQty(RES.skus_con_precio) + ' con precio · ' + fmtQty(RES.skus_sin_precio) + ' sin precio', cls: 'teal' },
+    { lbl: 'Tomas Activas', val: fmtQty(RES.tomas_activas), sub: fmtQty(RES.tomas_anuladas) + ' anuladas · ' + fmtQty(RES.skus_sin_codigo) + ' +Sin código', cls: '' },
+    VER_STOCK
+      ? { lbl: 'Exactitud ERI', val: fmtPct(D.eri_exacto_pct), sub: fmtQty((D.buckets_dif && D.buckets_dif.exact) || 0) + ' SKUs sin diferencia', cls: D.eri_exacto_pct >= 90 ? 'ok' : (D.eri_exacto_pct >= 70 ? 'warn' : 'err') }
+      : { lbl: 'Fotos en Contados', val: fmtQty(RES.skus_con_foto), sub: fmtQty(RES.skus_sin_foto) + ' sin foto', cls: '' },
+    { lbl: 'Riesgo Vencido / Dañado', val: fmtSoles((RES.riesgo_vencido_pv || 0) + (RES.riesgo_danado_pv || 0)), sub: fmtQty(RES.riesgo_vencido_skus || 0) + ' venc. · ' + fmtQty(RES.riesgo_danado_skus || 0) + ' dañ.', cls: ((RES.riesgo_vencido_skus || 0) + (RES.riesgo_danado_skus || 0)) > 0 ? 'err' : 'ok' },
+    { lbl: 'Alertas Revisión', val: fmtQty(RES.alertas_doble_toma_rapida || 0), sub: 'Posibles dobles tomas / multi-equipo', cls: (RES.alertas_doble_toma_rapida || 0) > 0 ? 'warn' : 'ok' }
+  ];
+  document.getElementById('exec-kpis').innerHTML = kpiCards.map(k =>
+    '<div class="kpi-card"><div class="kpi-lbl">' + esc(k.lbl) + '</div><div class="kpi-val num ' + k.cls + '">' + esc(k.val) + '</div><div class="kpi-sub">' + esc(k.sub) + '</div></div>'
+  ).join('');
+
+  // Barra semáforo de salud
+  const hBar = document.getElementById('health-bar');
+  const hLeg = document.getElementById('health-legend');
+  if(VER_STOCK && D.buckets_dif){
+    const b = D.buckets_dif;
+    const tot = Math.max(1, RES.skus_contados || 0);
+    const defs = [
+      { k: 'exact', lbl: 'Exacto', c: '#059669' },
+      { k: 'near', lbl: 'Casi (≤5%)', c: '#0D9488' },
+      { k: 'low', lbl: 'Menor', c: '#EAB308' },
+      { k: 'med', lbl: 'Media', c: '#EA580C' },
+      { k: 'crit', lbl: 'Crítica', c: '#DC2626' },
+      { k: 'neg-sys', lbl: 'Sist. neg.', c: '#64748B' }
+    ];
+    hBar.innerHTML = defs.map(d => {
+      const n = b[d.k] || 0;
+      return n > 0 ? '<div class="health-seg" title="' + esc(d.lbl + ': ' + n) + '" style="width:' + ((n/tot)*100).toFixed(2) + '%;background:' + d.c + '"></div>' : '';
+    }).join('');
+    hLeg.innerHTML = defs.map(d => '<span><span class="legend-dot" style="background:' + d.c + '"></span>' + esc(d.lbl) + ': <strong class="num">' + (b[d.k] || 0) + '</strong></span>').join('');
+    document.getElementById('health-label').textContent = 'Exactitud sobre ' + (RES.skus_contados || 0) + ' SKUs contados';
+  } else {
+    const totCat = Math.max(1, RES.skus_catalogo || 1);
+    const cont = RES.skus_contados || 0;
+    const pend = RES.skus_pendientes || 0;
+    hBar.innerHTML =
+      '<div class="health-seg" style="width:' + ((cont/totCat)*100).toFixed(2) + '%;background:#059669"></div>' +
+      '<div class="health-seg" style="width:' + ((pend/totCat)*100).toFixed(2) + '%;background:#CBD5E1"></div>';
+    hLeg.innerHTML =
+      '<span><span class="legend-dot" style="background:#059669"></span>Contados: <strong class="num">' + cont + '</strong></span>' +
+      '<span><span class="legend-dot" style="background:#CBD5E1"></span>Pendientes: <strong class="num">' + pend + '</strong></span>';
+    document.getElementById('health-label').textContent = 'Progreso de catálogo (modo conteo ciego)';
+  }
+
+  // Acciones prioritarias
+  const accList = Array.isArray(D.calidad_acciones) ? D.calidad_acciones : [];
+  document.getElementById('acciones-list').innerHTML = accList.map(a =>
+    '<div class="action-item"><span class="action-badge ab-' + esc(a.prioridad) + '">' + esc(a.prioridad) + '</span>' +
+    '<div><strong>' + esc(a.titulo) + '</strong><div class="muted" style="font-size:11.5px;">' + esc(a.detalle) + '</div></div></div>'
+  ).join('');
+
+  // ==================== SECCIÓN 2: DISPOSITIVOS Y AUDITORÍA ====================
+  const notices = [];
+  if(META.tiene_log_fotos === false){
+    notices.push('<div class="notice notice-warn"><strong>Nota honesta — Log de fotos:</strong> <code>reemplazar_foto</code> actualiza directamente <code>1_Maestro_App</code> y aún no escribe en una pestaña de auditoría propia (<code>tiene_log_fotos: false</code>). Por ello no se listan cambios de foto ficticios.</div>');
+  }
+  if(META.nota_trazabilidad){
+    notices.push('<div class="notice notice-info"><strong>Trazabilidad real de hojas:</strong> ' + esc(META.nota_trazabilidad) + '</div>');
+  }
+  document.getElementById('audit-notices').innerHTML = notices.join('');
+
+  // Cuadro 1
+  let c1Mode = 'fecha';
+  const c1RowsFecha = Array.isArray(D.toma_inicial_dispositivos) ? D.toma_inicial_dispositivos : [];
+  const c1RowsAcum = Array.isArray(D.toma_inicial_acumulado) ? D.toma_inicial_acumulado : [];
+  const c1ModeWrap = document.getElementById('c1-mode-wrap');
+  if(META.es_rango){
+    c1ModeWrap.style.display = 'flex';
+    c1ModeWrap.querySelectorAll('[data-c1mode]').forEach(b => {
+      b.addEventListener('click', () => {
+        c1Mode = b.getAttribute('data-c1mode');
+        c1ModeWrap.querySelectorAll('[data-c1mode]').forEach(x => x.classList.toggle('active', x === b));
+        renderCuadro1();
+      });
+    });
+  }
+  function renderCuadro1(){
+    const rows = (c1Mode === 'acum') ? c1RowsAcum : c1RowsFecha;
+    if(rows.length === 0){
+      document.getElementById('cuadro1-wrap').innerHTML = '<div class="muted" style="padding:10px;">Sin actividad de dispositivos en este periodo.</div>';
+      return;
+    }
+    const html = '<table><thead><tr>' +
+      (c1Mode === 'fecha' ? '<th>Fecha</th>' : '') +
+      '<th>Equipo (Alias / device_id)</th><th>Usuarios</th>' +
+      '<th class="ta-r">SKUs inic.</th><th class="ta-r">Tomas act.</th><th class="ta-r">Unidades</th>' +
+      '<th class="ta-c">Rango hora</th><th class="ta-r">Horas act.</th><th class="ta-r">SKUs/h</th>' +
+      '<th class="ta-r">Anul. prop.</th><th class="ta-r">Corr. otros</th><th class="ta-r">Retrabajo %</th>' +
+      '</tr></thead><tbody>' +
+      rows.map(r => '<tr>' +
+        (c1Mode === 'fecha' ? '<td class="num">' + esc(r.fecha) + '</td>' : '') +
+        '<td><strong>' + esc(r.device_alias) + '</strong><div class="mono muted">' + esc(r.device_id) + (r.sin_id ? ' ⚠' : '') + '</div></td>' +
+        '<td>' + esc((r.usuarios || []).join(', ')) + '</td>' +
+        '<td class="ta-r num"><strong>' + fmtQty(r.skus_iniciales) + '</strong></td>' +
+        '<td class="ta-r num">' + fmtQty(r.tomas_activas) + '</td>' +
+        '<td class="ta-r num">' + fmtQty(r.unidades_aportadas) + '</td>' +
+        '<td class="ta-c num">' + esc(r.primera_hora) + ' – ' + esc(r.ultima_hora) + '</td>' +
+        '<td class="ta-r num">' + Number(r.horas_activas || 0).toFixed(2) + ' h</td>' +
+        '<td class="ta-r num">' + (r.horas_activas > 0 ? Number(r.skus_por_hora || 0).toFixed(1) : '—') + '</td>' +
+        '<td class="ta-r num">' + fmtQty(r.tomas_anuladas_propias) + '</td>' +
+        '<td class="ta-r num">' + fmtQty(r.corr_recibidas_otros) + '</td>' +
+        '<td class="ta-r num"><strong>' + Number(r.pct_retrabajo || 0).toFixed(1) + '%</strong></td>' +
+      '</tr>').join('') +
+      '</tbody></table>';
+    document.getElementById('cuadro1-wrap').innerHTML = html;
+  }
+  renderCuadro1();
+
+  // Gráfico SVG horario apilado por dispositivo
+  (function renderHoraChart(){
+    const horas = Array.isArray(D.por_hora) ? D.por_hora : [];
+    const legend = Array.isArray(D.dispositivos_legend) ? D.dispositivos_legend : [];
+    const maxVal = Math.max(1, ...horas.map(h => h.tomas || 0));
+    const W = 820, H = 210, padL = 34, padR = 12, padT = 14, padB = 28;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const bw = Math.max(12, Math.floor(plotW / Math.max(1, horas.length)) - 6);
+    const step = plotW / Math.max(1, horas.length);
+
+    document.getElementById('hora-legend').innerHTML = legend.map(l =>
+      '<span><span class="legend-dot" style="background:' + esc(l.color) + '"></span>' + esc(l.alias) + '</span>'
+    ).join('');
+
+    let barsSvg = '';
+    // Guías horizontales
+    [0, 0.5, 1].forEach(f => {
+      const y = padT + plotH - f * plotH;
+      const val = Math.round(maxVal * f);
+      barsSvg += '<line x1="' + padL + '" y1="' + y + '" x2="' + (W - padR) + '" y2="' + y + '" stroke="#E2E8F0" stroke-width="1"/>';
+      barsSvg += '<text x="' + (padL - 6) + '" y="' + (y + 3) + '" text-anchor="end" font-size="10" fill="#64748B">' + val + '</text>';
+    });
+    horas.forEach((h, idx) => {
+      const x = padL + idx * step + (step - bw) / 2;
+      let yCur = padT + plotH;
+      const porDev = h.por_dispositivo || {};
+      legend.forEach(l => {
+        const cnt = Number(porDev[l.key] || 0);
+        if(cnt <= 0) return;
+        const bh = (cnt / maxVal) * plotH;
+        yCur -= bh;
+        barsSvg += '<rect x="' + x.toFixed(1) + '" y="' + yCur.toFixed(1) + '" width="' + bw + '" height="' + Math.max(1, bh).toFixed(1) + '" fill="' + esc(l.color) + '" rx="1.5">' +
+          '<title>' + esc(h.label + ' · ' + l.alias + ': ' + cnt + ' toma(s)') + '</title></rect>';
+      });
+      if(h.tomas > 0){
+        barsSvg += '<text x="' + (x + bw/2).toFixed(1) + '" y="' + (yCur - 3).toFixed(1) + '" text-anchor="middle" font-size="9" font-weight="700" fill="#334155">' + h.tomas + '</text>';
+      }
+      if(idx % 2 === 0 || h.tomas > 0){
+        barsSvg += '<text x="' + (x + bw/2).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="9.5" fill="#64748B">' + esc(h.label.slice(0,2)) + '</text>';
+      }
+    });
+    document.getElementById('hora-chart').innerHTML =
+      '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" style="max-height:220px;display:block;">' + barsSvg + '</svg>';
+  })();
+
+  // Cuadro 2 con filtros (default ON: Solo distinto dispositivo)
+  const c2All = Array.isArray(D.auditoria_cambios) ? D.auditoria_cambios : [];
+  const totAud = D.totales_auditoria || { total: c2All.length, mostrados: c2All.length };
+  let c2DevMode = 'distinto';
+  const c2Tipos = new Set(['CORRECCION_CANT','ANULACION','TOMA_CRUZADA','PRECIO_EDITADO']);
+  let c2Search = '';
+
+  function getFilteredC2(){
+    const q = c2Search.trim().toLowerCase();
+    return c2All.filter(r => {
+      if(c2DevMode === 'distinto' && !r.es_distinto_dispositivo) return false;
+      if(c2DevMode === 'mismo' && r.es_distinto_dispositivo) return false;
+      if(!c2Tipos.has(r.tipo)) return false;
+      if(q){
+        const hay = [r.codigo, r.descripcion, r.equipo_inicial, r.equipo_actor, r.usuario_inicial, r.usuario_actor, r.motivo].join(' ').toLowerCase();
+        if(!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+  const tipoLabels = {
+    'CORRECCION_CANT': ['Cantidad', 'pill-warn'],
+    'ANULACION': ['Anulación', 'pill-err'],
+    'TOMA_CRUZADA': ['Cruzada', 'pill-blue'],
+    'PRECIO_EDITADO': ['Precio', 'pill-teal']
+  };
+  function renderCuadro2(){
+    const rows = getFilteredC2();
+    document.getElementById('c2-stats').textContent =
+      'Mostrando ' + rows.length + ' de ' + c2All.length + ' cargados (Total real periodo: ' + (totAud.total || 0) +
+      ' · Distinto equipo: ' + (totAud.distinto_dispositivo || 0) + ' · Mismo equipo: ' + (totAud.mismo_dispositivo || 0) + ')';
+    if(rows.length === 0){
+      document.getElementById('cuadro2-wrap').innerHTML =
+        '<div class="muted" style="padding:12px;">Sin registros para el filtro actual. ' +
+        (c2DevMode === 'distinto' ? 'Prueba seleccionar "Todos" o "Mismo equipo" para ver las demás intervenciones.' : '') + '</div>';
+      return;
+    }
+    const html = '<table><thead><tr>' +
+      '<th>Tipo</th><th>Equipo</th><th>SKU / Descripción</th>' +
+      '<th>Inicial (Equipo / Usr / Hora / Val)</th><th>Actor (Equipo / Usr / Hora / Val)</th>' +
+      '<th class="ta-r">Delta</th><th>Motivo / Nota real</th>' +
+      '</tr></thead><tbody>' +
+      rows.map(r => {
+        const tl = tipoLabels[r.tipo] || [r.tipo, ''];
+        const trCls = r.es_distinto_dispositivo ? 'row-diff' : '';
+        return '<tr class="' + trCls + '">' +
+          '<td><span class="pill ' + tl[1] + '">' + esc(tl[0]) + '</span></td>' +
+          '<td>' + (r.es_distinto_dispositivo ? '<span class="pill pill-warn">Distinto</span>' : '<span class="pill">Mismo</span>') +
+            (r.es_distinto_usuario ? '<div class="muted" style="font-size:10px;">Otro usuario</div>' : '<div class="muted" style="font-size:10px;">Mismo usr</div>') + '</td>' +
+          '<td><strong class="mono">' + esc(r.codigo) + '</strong><div>' + esc(r.descripcion) + '</div></td>' +
+          '<td><strong>' + esc(r.equipo_inicial) + '</strong> · ' + esc(r.usuario_inicial) + '<div class="muted num">' + esc(r.hora_inicial) + ' · Val: ' + esc(r.valor_inicial) + '</div></td>' +
+          '<td><strong>' + esc(r.equipo_actor) + '</strong> · ' + esc(r.usuario_actor) + '<div class="muted num">' + esc(r.hora_actor) + ' · Val: ' + esc(r.valor_nuevo) + '</div></td>' +
+          '<td class="ta-r num"><strong>' + esc(r.delta) + '</strong></td>' +
+          '<td style="max-width:210px;">' + esc(r.motivo) + '</td>' +
+        '</tr>';
+      }).join('') +
+      '</tbody></table>';
+    document.getElementById('cuadro2-wrap').innerHTML = html;
+  }
+  document.querySelectorAll('[data-c2dev]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      c2DevMode = btn.getAttribute('data-c2dev');
+      document.querySelectorAll('[data-c2dev]').forEach(b => b.classList.toggle('active', b === btn));
+      renderCuadro2();
+    });
+  });
+  document.querySelectorAll('[data-c2tipo]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const t = btn.getAttribute('data-c2tipo');
+      if(c2Tipos.has(t)){ c2Tipos.delete(t); btn.classList.remove('active'); }
+      else { c2Tipos.add(t); btn.classList.add('active'); }
+      renderCuadro2();
+    });
+  });
+  document.getElementById('c2-search').addEventListener('input', (e) => { c2Search = e.target.value; renderCuadro2(); });
+  renderCuadro2();
+
+  // Botones CSV UTF-8 BOM
+  document.getElementById('btn-csv-c1').addEventListener('click', () => {
+    const src = (c1Mode === 'acum') ? c1RowsAcum : c1RowsFecha;
+    const rows = [['fecha','device_id','device_alias','usuarios','skus_iniciales','tomas_activas','unidades_aportadas','primera_hora','ultima_hora','horas_activas','skus_por_hora','tomas_anuladas_propias','corr_recibidas_otros','pct_retrabajo']];
+    src.forEach(r => rows.push([r.fecha, r.device_id, r.device_alias, (r.usuarios||[]).join(' | '), r.skus_iniciales, r.tomas_activas, r.unidades_aportadas, r.primera_hora, r.ultima_hora, r.horas_activas, r.skus_por_hora, r.tomas_anuladas_propias, r.corr_recibidas_otros, r.pct_retrabajo]));
+    dlCsv('Cuadro1_Toma_Inicial_Dispositivos.csv', rows);
+  });
+  document.getElementById('btn-csv-c2').addEventListener('click', () => {
+    const src = getFilteredC2();
+    const rows = [['tipo','es_distinto_dispositivo','es_distinto_usuario','codigo','descripcion','equipo_inicial','usuario_inicial','hora_inicial','valor_inicial','equipo_actor','usuario_actor','hora_actor','valor_nuevo','delta','motivo']];
+    src.forEach(r => rows.push([r.tipo, r.es_distinto_dispositivo ? 'SI' : 'NO', r.es_distinto_usuario ? 'SI' : 'NO', r.codigo, r.descripcion, r.equipo_inicial, r.usuario_inicial, r.hora_inicial, r.valor_inicial, r.equipo_actor, r.usuario_actor, r.hora_actor, r.valor_nuevo, r.delta, r.motivo]));
+    dlCsv('Cuadro2_Auditoria_Cambios.csv', rows);
+  });
+
+  // ==================== SECCIÓN 3: INVENTARIOS Y CONTABLE ====================
+  const contEl = document.getElementById('contable-content');
+  if(!VER_STOCK){
+    contEl.innerHTML =
+      '<div class="notice notice-info"><strong>Modo conteo ciego activo:</strong> Este PIN no tiene permiso <code>ver_stock = SI</code>. Por seguridad, las métricas contra stock de sistema (<code>ERI</code>, Sobrante, Faltante, Top 15 discrepancias y negativos en sistema) están completamente omitidas desde el servidor.</div>' +
+      '<div class="card"><h3 class="card-title">Riesgo físico registrado (DAÑADO / VENCIDO)</h3>' +
+      '<p class="muted">Sustento técnico/documentario SUNAT requerido si estos bienes pasan a baja de existencias.</p>' +
+      '<div class="kpi-grid-3">' +
+        '<div class="kpi-card"><div class="kpi-lbl">VENCIDO</div><div class="kpi-val num err">' + fmtSoles(RES.riesgo_vencido_pv) + '</div><div class="kpi-sub">' + fmtQty(RES.riesgo_vencido_skus) + ' SKU(s)</div></div>' +
+        '<div class="kpi-card"><div class="kpi-lbl">DAÑADO</div><div class="kpi-val num warn">' + fmtSoles(RES.riesgo_danado_pv) + '</div><div class="kpi-sub">' + fmtQty(RES.riesgo_danado_skus) + ' SKU(s)</div></div>' +
+        '<div class="kpi-card"><div class="kpi-lbl">Valorizado P.V. Ref.</div><div class="kpi-val num teal">' + fmtSoles(RES.valorizado_pv_ref) + '</div><div class="kpi-sub">NO es costo PCGE 20 / Kardex 13.1</div></div>' +
+      '</div></div>';
+  } else {
+    const b = D.buckets_dif || {};
+    const topDisc = Array.isArray(D.top_discrepancias) ? D.top_discrepancias : [];
+    const negObj = D.negativos_sistema || { total: 0, top10: [] };
+    const negTop = Array.isArray(negObj.top10) ? negObj.top10 : [];
+    const totCont = Math.max(1, RES.skus_contados || 1);
+    const bDefs = [
+      { k: 'exact', lbl: 'Exacto (=0)', c: '#059669' },
+      { k: 'near', lbl: 'Casi exacto (≤5%)', c: '#0D9488' },
+      { k: 'low', lbl: 'Diferencia menor', c: '#EAB308' },
+      { k: 'med', lbl: 'Diferencia media', c: '#EA580C' },
+      { k: 'crit', lbl: 'Crítica / revisar tipeo', c: '#DC2626' },
+      { k: 'neg-sys', lbl: 'Stock negativo en sistema', c: '#64748B' }
+    ];
+    contEl.innerHTML =
+      '<div class="notice notice-warn"><strong>Aclaración contable:</strong> ' + esc(META.nota_valorizado || 'Valorizado P.V. Ref. — NO costo contable PCGE 20 / Kardex 13.1') + '</div>' +
+      '<div class="kpi-grid-4">' +
+        '<div class="kpi-card"><div class="kpi-lbl">Exactitud ERI</div><div class="kpi-val num ' + (D.eri_exacto_pct >= 90 ? 'ok' : (D.eri_exacto_pct >= 70 ? 'warn' : 'err')) + '">' + fmtPct(D.eri_exacto_pct) + '</div><div class="kpi-sub">' + (b.exact || 0) + ' de ' + (RES.skus_contados || 0) + ' SKUs exactos</div></div>' +
+        '<div class="kpi-card"><div class="kpi-lbl">Sobrante P.V. Ref.</div><div class="kpi-val num ok">' + fmtSoles(D.sobrante_pv) + '</div><div class="kpi-sub">+' + fmtQty(D.sobrante_und) + ' unidades</div></div>' +
+        '<div class="kpi-card"><div class="kpi-lbl">Faltante P.V. Ref.</div><div class="kpi-val num err">' + fmtSoles(D.faltante_pv) + '</div><div class="kpi-sub">-' + fmtQty(D.faltante_und) + ' unidades</div></div>' +
+        '<div class="kpi-card"><div class="kpi-lbl">Neto / Absoluto |Δ|</div><div class="kpi-val num">' + fmtSoles(D.neto_pv) + '</div><div class="kpi-sub">Absoluto |Δ|: <strong>' + fmtSoles(D.absoluto_pv) + '</strong></div></div>' +
+      '</div>' +
+      '<div class="grid-2">' +
+        '<div class="card"><h3 class="card-title">Distribución por severidad de diferencia</h3>' +
+          bDefs.map(d => {
+            const n = b[d.k] || 0;
+            const pct = (n / totCont) * 100;
+            return '<div style="margin:7px 0;"><div style="display:flex;justify-content:space-between;font-size:11.5px;"><span>' + esc(d.lbl) + '</span><strong class="num">' + n + ' (' + pct.toFixed(1) + '%)</strong></div>' +
+              '<div class="bar-track"><div class="bar-fill" style="width:' + pct.toFixed(1) + '%;background:' + d.c + '"></div></div></div>';
+          }).join('') +
+        '</div>' +
+        '<div class="card"><h3 class="card-title">DAÑADO / VENCIDO (Control de mermas y baja)</h3>' +
+          '<div class="notice notice-err" style="margin-top:6px;">Para sustentar bajas ante <strong>SUNAT</strong> (desmedros/vencidos), se requiere informe técnico, fecha/lote y documentación de destrucción conforme a reglamento del Impuesto a la Renta.</div>' +
+          '<div class="kpi-grid-3" style="grid-template-columns:repeat(2,1fr);margin-top:8px;">' +
+            '<div class="kpi-card"><div class="kpi-lbl">VENCIDO</div><div class="kpi-val num err">' + fmtSoles(RES.riesgo_vencido_pv) + '</div><div class="kpi-sub">' + fmtQty(RES.riesgo_vencido_skus) + ' SKU(s)</div></div>' +
+            '<div class="kpi-card"><div class="kpi-lbl">DAÑADO</div><div class="kpi-val num warn">' + fmtSoles(RES.riesgo_danado_pv) + '</div><div class="kpi-sub">' + fmtQty(RES.riesgo_danado_skus) + ' SKU(s)</div></div>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="card"><h3 class="card-title">Top 15 discrepancias críticas (por severidad e impacto P.V. Ref.)</h3>' +
+        (topDisc.length === 0 ? '<div class="muted" style="padding:8px;">Sin discrepancias registradas.</div>' :
+          '<div class="tbl-wrap"><table><thead><tr><th>Código</th><th>Descripción</th><th>Familia</th><th class="ta-r">Sist.</th><th class="ta-r">Cont.</th><th class="ta-r">Dif.</th><th class="ta-r">Impacto |Δ| P.V.</th><th class="ta-c">Señal</th></tr></thead><tbody>' +
+          topDisc.map(t => '<tr class="' + (t.level === 'crit' ? 'row-crit' : '') + '">' +
+            '<td class="mono"><strong>' + esc(t.codigo) + '</strong></td><td>' + esc(t.descripcion) + '</td><td class="muted">' + esc(t.familia) + '</td>' +
+            '<td class="ta-r num">' + fmtQty(t.sistema) + '</td><td class="ta-r num"><strong>' + fmtQty(t.contado) + '</strong></td>' +
+            '<td class="ta-r num">' + (t.dif > 0 ? '+' : '') + fmtQty(t.dif) + '</td>' +
+            '<td class="ta-r num">' + (t.impacto_pv !== null ? fmtSoles(t.impacto_pv) : '—') + '</td>' +
+            '<td class="ta-c">' + (t.posible_tipeo_5x ? '<span class="pill pill-err">Posible tipeo 5×</span>' : '<span class="pill">' + esc(t.level) + '</span>') + '</td>' +
+          '</tr>').join('') + '</tbody></table></div>') +
+      '</div>' +
+      '<div class="card"><h3 class="card-title">Stock negativo en sistema (' + (negObj.total || 0) + ' SKU(s) — Top 10)</h3>' +
+        (negTop.length === 0 ? '<div class="muted" style="padding:8px;">No se detectaron SKUs con stock negativo en sistema.</div>' :
+          '<div class="tbl-wrap"><table><thead><tr><th>Código</th><th>Descripción</th><th>Familia</th><th class="ta-r">Sist.</th><th class="ta-r">Cont.</th><th class="ta-r">Impacto Ref.</th></tr></thead><tbody>' +
+          negTop.map(n => '<tr><td class="mono"><strong>' + esc(n.codigo) + '</strong></td><td>' + esc(n.descripcion) + '</td><td class="muted">' + esc(n.familia) + '</td>' +
+            '<td class="ta-r num" style="color:var(--red);font-weight:700;">' + fmtQty(n.sistema) + '</td><td class="ta-r num">' + fmtQty(n.contado) + '</td>' +
+            '<td class="ta-r num">' + (n.impacto_pv !== null ? fmtSoles(n.impacto_pv) : '—') + '</td></tr>').join('') +
+          '</tbody></table></div>') +
+      '</div>';
+  }
+
+  // ==================== SECCIÓN 4: LOGÍSTICA, INDUSTRIAL Y CALIDAD ISO ====================
+  const fams = Array.isArray(D.por_familia) ? D.por_familia : [];
+  const conds = Array.isArray(D.por_condicion) ? D.por_condicion : [];
+  const zonas = Array.isArray(D.por_zona) ? D.por_zona : [];
+  const alertasD = Array.isArray(D.alertas_doble_toma_detalle) ? D.alertas_doble_toma_detalle : [];
+  const maxAbsFam = VER_STOCK ? Math.max(1, ...fams.map(f => f.absoluto_pv || 0)) : Math.max(1, ...fams.map(f => f.valorizado_pv || 0));
+
+  document.getElementById('logistica-content').innerHTML =
+    '<div class="kpi-grid-4">' +
+      '<div class="kpi-card"><div class="kpi-lbl">Con foto (contados)</div><div class="kpi-val num">' + fmtQty(RES.skus_con_foto) + '</div><div class="kpi-sub">' + fmtQty(RES.skus_sin_foto) + ' sin foto</div></div>' +
+      '<div class="kpi-card"><div class="kpi-lbl">Con precio (contados)</div><div class="kpi-val num">' + fmtQty(RES.skus_con_precio) + '</div><div class="kpi-sub">' + fmtQty(RES.skus_sin_precio) + ' sin precio</div></div>' +
+      '<div class="kpi-card"><div class="kpi-lbl">Con marca y und.</div><div class="kpi-val num">' + fmtQty(RES.skus_con_marca_y_und) + '</div><div class="kpi-sub">Sobre ' + fmtQty(RES.skus_contados) + ' contados</div></div>' +
+      '<div class="kpi-card"><div class="kpi-lbl">+ Sin código</div><div class="kpi-val num ' + ((RES.skus_sin_codigo||0)>0?'warn':'ok') + '">' + fmtQty(RES.skus_sin_codigo) + '</div><div class="kpi-sub">4_Sin_Codigo en periodo</div></div>' +
+    '</div>' +
+    '<div class="card"><div class="card-head"><h3 class="card-title">Pareto por (FAMILIA) — Avance' + (VER_STOCK ? ' e impacto |Δ| P.V.' : ' y valorizado P.V.') + '</h3>' +
+      '<span class="muted">Top 25 familias</span></div>' +
+      '<div class="tbl-wrap"><table><thead><tr><th>(FAMILIA)</th><th class="ta-r">SKUs</th><th class="ta-r">Cont.</th><th class="ta-r">Pend.</th><th style="width:140px;">Avance %</th><th class="ta-r">Valorizado P.V.</th>' +
+      (VER_STOCK ? '<th class="ta-r">Exactos</th><th class="ta-r">|Δ| P.V. Ref.</th>' : '') +
+      '</tr></thead><tbody>' +
+      fams.slice(0, 25).map(f => {
+        const barW = Math.min(100, Number(f.pct_avance || 0));
+        return '<tr><td><strong>(' + esc(f.familia) + ')</strong></td>' +
+          '<td class="ta-r num">' + fmtQty(f.total_skus) + '</td><td class="ta-r num">' + fmtQty(f.contados) + '</td>' +
+          '<td class="ta-r num muted">' + fmtQty(f.pendientes) + '</td>' +
+          '<td><div style="display:flex;align-items:center;gap:6px;"><div class="bar-track" style="flex:1;"><div class="bar-fill" style="width:' + barW.toFixed(1) + '%;background:#0F766E"></div></div><span class="num" style="font-size:11px;min-width:36px;text-align:right;">' + barW.toFixed(0) + '%</span></div></td>' +
+          '<td class="ta-r num">' + fmtSoles(f.valorizado_pv) + '</td>' +
+          (VER_STOCK ? '<td class="ta-r num">' + fmtQty(f.exactos) + '</td><td class="ta-r num"><strong>' + fmtSoles(f.absoluto_pv) + '</strong></td>' : '') +
+        '</tr>';
+      }).join('') +
+      '</tbody></table></div></div>' +
+    '<div class="grid-2">' +
+      '<div class="card"><h3 class="card-title">Distribución por Condición</h3>' +
+        '<div class="tbl-wrap"><table><thead><tr><th>Condición</th><th class="ta-r">SKUs</th><th class="ta-r">Unidades</th><th class="ta-r">Valorizado P.V.</th></tr></thead><tbody>' +
+        conds.map(c => '<tr><td><strong>' + esc(c.condicion) + '</strong></td><td class="ta-r num">' + fmtQty(c.skus) + '</td><td class="ta-r num">' + fmtQty(c.unidades) + '</td><td class="ta-r num">' + fmtSoles(c.valorizado_pv) + '</td></tr>').join('') +
+        '</tbody></table></div></div>' +
+      '<div class="card"><h3 class="card-title">Distribución por Zona</h3>' +
+        (zonas.length === 0 ? '<div class="muted" style="padding:8px;">No hay zonas registradas en este periodo.</div>' :
+          '<div class="tbl-wrap"><table><thead><tr><th>Zona</th><th class="ta-r">SKUs</th><th class="ta-r">Tomas</th><th class="ta-r">Unidades</th></tr></thead><tbody>' +
+          zonas.map(z => '<tr><td><strong>' + esc(z.zona) + '</strong></td><td class="ta-r num">' + fmtQty(z.skus) + '</td><td class="ta-r num">' + fmtQty(z.tomas) + '</td><td class="ta-r num">' + fmtQty(z.unidades) + '</td></tr>').join('') +
+          '</tbody></table></div>') +
+      '</div>' +
+    '</div>' +
+    '<div class="grid-2">' +
+      '<div class="card"><h3 class="card-title">Posibles dobles tomas rápidas (' + (RES.alertas_doble_toma_rapida || 0) + ')</h3>' +
+        '<div class="muted" style="font-size:11px;margin-bottom:6px;">Solo señal preventiva para revisión (&ge;2 equipos o &lt;5 min con misma cantidad).</div>' +
+        (alertasD.length === 0 ? '<div class="muted" style="padding:6px;">Sin alertas de doble toma en este periodo.</div>' :
+          '<div class="tbl-wrap"><table><thead><tr><th>Código</th><th>Descripción</th><th>Señal</th></tr></thead><tbody>' +
+          alertasD.slice(0, 20).map(a => '<tr><td class="mono"><strong>' + esc(a.codigo) + '</strong></td><td>' + esc(a.descripcion) + '</td><td>' + esc(a.detalle) + '</td></tr>').join('') +
+          '</tbody></table></div>') +
+      '</div>' +
+      '<div class="card"><h3 class="card-title">Sello de sincronización y trazabilidad</h3>' +
+        '<div style="font-size:12px;line-height:1.7;">' +
+          '<div><strong>Fecha de corte bloque:</strong> ' + esc(META.fecha_corte_bloque || 'No registrada') + '</div>' +
+          '<div><strong>Última doc. Tienda 2:</strong> ' + esc(META.ultima_doc_t2 || 'No registrada') + '</div>' +
+          '<div><strong>Última doc. Tienda 4:</strong> ' + esc(META.ultima_doc_t4 || 'No registrada') + '</div>' +
+          '<div><strong>Última sync global Maestro:</strong> ' + esc(META.ultima_sync_maestro || 'No existe sello global en 1_Maestro_App') + '</div>' +
+          '<div><strong>Log dedicado de fotos:</strong> ' + (META.tiene_log_fotos ? 'Sí' : 'No (<code>tiene_log_fotos: false</code>)') + '</div>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+})();
+<\/script>
+</body>
+</html>`;
+}
+
+async function openDashboardAuditoriaTab() {
+  if (!state.session || state.informe.exporting) return;
+  showInformeError('', false);
+  const params = getInformeParams();
+  if (params.es_rango && !params.rangeValid) {
+    showInformeError(params.rangeError, false);
+    return;
+  }
+  if (!navigator.onLine) {
+    showInformeError('Sin conexión a internet para generar el Dashboard Ejecutivo y Auditoría.', false);
+    return;
+  }
+
+  // Abrir pestaña nueva SINCRÓNICAMENTE dentro del clic (evita bloqueo de popups)
+  let dashTab = null;
+  try {
+    dashTab = window.open('', '_blank');
+  } catch (_) {
+    dashTab = null;
+  }
+
+  if (dashTab && dashTab.document) {
+    dashTab.document.open();
+    dashTab.document.write(
+      '<!DOCTYPE html><html lang="es-PE"><head><meta charset="UTF-8"><title>Generando Dashboard...</title></head>' +
+      '<body style="margin:0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#F8FAFC;color:#0F172A;">' +
+      '<div style="text-align:center;padding:24px;"><div style="font-size:18px;font-weight:800;margin-bottom:6px;">Generando Dashboard Ejecutivo y Auditoría...</div>' +
+      '<div style="font-size:13px;color:#64748B;">Consultando 1_Maestro_App, 3_Log_Conteos y 4_Log_Precios en modo solo lectura.</div></div></body></html>'
+    );
+    dashTab.document.close();
+  }
+
+  setInformeExportButtonsBusy(true, 'btn-export-dashboard-open', '⏳ Generando dashboard...');
+  try {
+    const res = await callGasApi('dashboard_auditoria', appendInformeRangePayload({
+      id_bloque: params.id_bloque,
+      fecha: params.fecha,
+      alcance: params.alcance,
+      almacen: params.almacen
+    }, params));
+
+    if (!res || res.ok === false) {
+      throw new Error((res && res.error) || 'No se pudo generar el dashboard de auditoría.');
+    }
+
+    if (dashTab && !dashTab.closed && dashTab.document) {
+      dashTab.document.open();
+      dashTab.document.write(buildDashboardAuditoriaHtml(res));
+      dashTab.document.close();
+      playBeep('success');
+      showToast('✓ Dashboard Ejecutivo y Auditoría abierto en pestaña nueva.');
+    } else {
+      showInformeError('Tu navegador bloqueó la pestaña nueva del Dashboard. Permite ventanas emergentes (popups) para este sitio.', false);
+    }
+  } catch (err) {
+    if (dashTab && !dashTab.closed) {
+      try { dashTab.close(); } catch (_) { }
+    }
+    playBeep('error');
+    showInformeError((err && err.message) ? err.message : String(err), false);
+  } finally {
+    setInformeExportButtonsBusy(false);
+  }
+}
+
+/* ============================================================================
  * 13. HELPERS DE LOGIN UI Y EVENT LISTENERS
  * ============================================================================ */
 
@@ -9261,6 +10129,8 @@ function bindEvents() {
   if (btnSpXlsx) btnSpXlsx.addEventListener('click', exportSinPrecioXlsx);
   const btnSpCsv = document.getElementById('btn-export-sin-precio-csv');
   if (btnSpCsv) btnSpCsv.addEventListener('click', exportSinPrecioCsv);
+  const btnDashOpen = document.getElementById('btn-export-dashboard-open');
+  if (btnDashOpen) btnDashOpen.addEventListener('click', openDashboardAuditoriaTab);
 
   document.getElementById('btn-save-perfil-alias').addEventListener('click', () => {
     const val = document.getElementById('input-perfil-alias').value.trim();
