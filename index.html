@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=26">
+  <link rel="stylesheet" href="./styles.css?v=27">
 </head>
 
 <body>
@@ -207,6 +207,7 @@
     <!-- BANNER TOAST CON DESHACER -->
     <div id="toast-bar" class="toast-bar hidden">
       <span id="toast-message" class="toast-message"></span>
+      <button type="button" id="btn-toast-price-ref" class="btn-toast-price-ref hidden">Sin precio · Buscar ref.</button>
       <button type="button" id="btn-toast-undo" class="btn-undo hidden">Deshacer</button>
     </div>
 
@@ -290,6 +291,8 @@
               <p id="pinned-desc" class="detail-desc line-clamp-2"></p>
               <p id="pinned-meta" class="detail-meta truncate"></p>
             </div>
+            <button type="button" id="btn-save-count-top" class="btn-save-count-top" disabled
+              title="Guardar conteo">Guardar 0</button>
           </div>
         </div>
 
@@ -344,17 +347,30 @@
                 <span id="panel-nota-dot" class="nota-indicator-dot hidden" aria-hidden="true"></span>
               </button>
               <button type="button" id="btn-panel-precio" class="btn-capture-tool btn-capture-precio tabular-nums"
-                title="Consultar o editar precio de venta de tienda">
-                <span id="panel-precio-label">S/ Precio</span>
+                title="Poner / editar precio">
+                <span id="panel-precio-label">S/</span>
                 <span id="panel-precio-dot" class="nota-indicator-dot hidden" aria-hidden="true"></span>
               </button>
               <button type="button" id="btn-toggle-keypad" class="btn-capture-tool"
                 title="Mostrar u ocultar teclado numérico 123">123</button>
             </div>
 
-            <!-- Cajón compacto inline de precios: consulta IA (Perú/Arequipa) + ajuste manual opcional -->
+            <!-- Cajón compacto inline de precios: campo manual SIEMPRE primero + micro-ref solo PC sin precio -->
             <div id="pinned-precio-box" class="precio-collapse-box hidden">
-              <div class="precio-ia-head">
+              <div class="precio-manual-top-row">
+                <div class="precio-input-wrap">
+                  <span class="precio-prefix">S/</span>
+                  <input id="pinned-precio-input" type="number" step="0.01" min="0" inputmode="decimal"
+                    autocomplete="off" placeholder="0.00" class="precio-slim-input tabular-nums"
+                    aria-label="Precio de venta en soles">
+                </div>
+                <button type="button" id="btn-save-inline-precio"
+                  class="btn-save-precio-inline tabular-nums">Grabar</button>
+                <button type="button" id="btn-close-inline-precio" class="btn-close-precio-inline"
+                  title="Cerrar (Esc)" aria-label="Cerrar editor de precio">×</button>
+              </div>
+
+              <div class="precio-status-meta-row">
                 <div class="precio-ia-store-wrap">
                   <span id="pinned-precio-store-label" class="precio-store-label">Precio T2</span>
                   <div id="pinned-precio-sup-switch" class="precio-sup-switch no-select hidden" role="group"
@@ -365,38 +381,27 @@
                   </div>
                   <span id="pinned-precio-actual-badge" class="precio-actual-badge tabular-nums">Sin precio</span>
                 </div>
-                <div id="pinned-ai-scope-switch" class="precio-scope-switch no-select" role="group"
-                  aria-label="Ámbito de búsqueda de precios">
-                  <button type="button" data-ai-scope="peru" class="precio-scope-chip is-active">Todo Perú</button>
-                  <button type="button" data-ai-scope="arequipa" class="precio-scope-chip">Arequipa</button>
-                </div>
               </div>
 
-              <button type="button" id="btn-buscar-precios-ia" class="btn-buscar-precios-ia">
-                <span aria-hidden="true">🔍</span>
-                <span id="btn-buscar-precios-ia-label">Buscar precios IA</span>
-              </button>
-
-              <div id="pinned-ai-results" class="precio-ai-results hidden"></div>
-
-              <div class="precio-ia-save-row">
-                <button type="button" id="btn-save-inline-precio" class="btn-save-precio-inline btn-save-precio-primary tabular-nums">Grabar S/</button>
-                <button type="button" id="btn-toggle-manual-precio" class="btn-link-manual-precio">Ajustar manual</button>
-              </div>
-
-              <div id="pinned-precio-manual-wrap" class="precio-manual-wrap hidden">
-                <div class="precio-main-row">
-                  <div class="precio-input-wrap">
-                    <span class="precio-prefix">S/</span>
-                    <input id="pinned-precio-input" type="number" step="0.01" min="0.01" inputmode="decimal"
-                      autocomplete="off" placeholder="0.00" class="precio-slim-input tabular-nums">
+              <div id="pinned-price-ref-block" class="price-ref-search-block hidden">
+                <div class="price-ref-micro-row">
+                  <span class="price-ref-micro-label">Ref.:</span>
+                  <button type="button" id="btn-buscar-precios-ia" class="price-ref-chip price-ref-chip--ia">
+                    <span id="btn-buscar-precios-ia-label">Buscar IA</span>
+                  </button>
+                  <div id="pinned-ai-scope-switch" class="price-ref-scope-inline no-select" role="group"
+                    aria-label="Ámbito de búsqueda de precios">
+                    <button type="button" data-ai-scope="peru" class="price-ref-scope-btn is-active">Perú</button>
+                    <button type="button" data-ai-scope="arequipa" class="price-ref-scope-btn">Aqp</button>
                   </div>
+                  <span id="pinned-retail-chips-inline" class="price-ref-inline-links"></span>
+                  <button type="button" id="btn-toggle-retail-edit" class="price-ref-chip price-ref-chip--subtle"
+                    title="Editar texto de búsqueda o copiar">✎</button>
                 </div>
-                <details id="pinned-retail-search" class="retail-search-panel">
-                  <summary class="retail-search-summary">
-                    <span>Buscar ref. de mercado (Perú / Arequipa)</span>
-                    <span id="pinned-retail-unit-badge" class="retail-unit-badge">Verificar x 1 UND</span>
-                  </summary>
+
+                <div id="pinned-ai-results" class="precio-ai-results hidden"></div>
+
+                <div id="pinned-retail-search" class="retail-search-panel price-ref-edit-drawer hidden">
                   <div class="retail-search-body">
                     <div class="retail-query-row">
                       <input id="pinned-retail-query" type="text" autocomplete="off" spellcheck="false"
@@ -404,9 +409,12 @@
                       <button type="button" id="btn-pinned-retail-copy" class="retail-copy-btn">Copiar texto</button>
                     </div>
                     <div id="pinned-retail-chips" class="retail-chips-row"></div>
-                    <p id="pinned-retail-note" class="retail-micro-note">Ref. comercial — confirmar 1 UND y precio regular (sin tarjeta). No se autoguarda.</p>
+                    <div class="price-ref-edit-meta">
+                      <span id="pinned-retail-unit-badge" class="retail-unit-badge">Verificar x 1 UND</span>
+                      <p id="pinned-retail-note" class="retail-micro-note">Ref. comercial — confirmar 1 UND y precio regular (sin tarjeta). No se autoguarda.</p>
+                    </div>
                   </div>
-                </details>
+                </div>
               </div>
             </div>
 
@@ -1024,7 +1032,7 @@
     </div>
   </div>
 
-  <script src="./app.js?v=26"></script>
+  <script src="./app.js?v=27"></script>
 </body>
 
 </html>

@@ -122,6 +122,7 @@ const state = {
   isSyncingTx: false,
   txQueuePromise: null,
   isFullSyncing: false,
+  isSavingCount: false,
   isOnline: navigator.onLine,
 
   // Responsive + Producto seleccionado (Panel derecho en PC / Bottom Sheet en celular)
@@ -183,6 +184,7 @@ const state = {
   modalDescartarTxId: null,
   toastTimer: null,
   lastSavedForUndo: null,
+  lastPriceRefCode: null,
   resumenTimer: null
 };
 
@@ -4108,6 +4110,7 @@ function navigateTableByKeyboard(delta) {
       precioDirty: false,
       precioOpen: false,
       precioSaving: false,
+      priceIA: createEmptyPriceIAState(),
       decWarning: '',
       audioTexto: (vp && vp.audioTexto) ? vp.audioTexto : '',
       logData: hasCachedLog ? cachedLog.data : null,
@@ -4959,6 +4962,34 @@ function evaluatePinnedDraftExpr(exprStr) {
   return { value: 0, hasValue: false, isComplete: false, formula: clean };
 }
 
+function updateSaveButtonsUI(total, isSaving = false, label = '', opts = {}) {
+  const numTotal = Number(total);
+  const isPositive = Number.isFinite(numTotal) && numTotal > 0;
+  const allowSave = !isSaving && (isPositive || Boolean(opts.allowExplicit));
+  const displayVal = opts.displayVal !== undefined
+    ? String(opts.displayVal)
+    : (Number.isFinite(numTotal) ? formatQty(numTotal) : '0');
+
+  const topLabel = label || (isSaving ? 'Guardando...' : `Guardar ${displayVal}`);
+  const bottomLabel = label || (isSaving ? 'Guardando...' : `✓ Guardar ${displayVal}`);
+
+  const btnTop = document.getElementById('btn-save-count-top');
+  const btnBottom = document.getElementById('btn-panel-save');
+  const btnKeypad = document.getElementById('btn-keypad-save');
+
+  [
+    { el: btnTop, text: topLabel },
+    { el: btnBottom, text: bottomLabel },
+    { el: btnKeypad, text: bottomLabel }
+  ].forEach(({ el, text }) => {
+    if (!el) return;
+    el.textContent = text;
+    el.disabled = !allowSave;
+    el.classList.toggle('is-ready', !isSaving && isPositive);
+    el.classList.toggle('is-saving', Boolean(isSaving));
+  });
+}
+
 function updatePinnedLiveTotalsUI() {
   if (!state.pinned) return;
   const { item, ronda, expr } = state.pinned;
@@ -5013,20 +5044,13 @@ function updatePinnedLiveTotalsUI() {
 
   document.getElementById('pinned-total-display').textContent = displayVal;
 
-  const isPositiveReady = ev.isComplete && ev.value > 0;
   const isExplicitZeroReconteo = ronda >= 2 && String(expr || '').trim() === '0';
-  const canSave = (ev.isComplete && ev.value !== 0) || isExplicitZeroReconteo;
-  const btnPanelSave = document.getElementById('btn-panel-save');
-  const btnKeypadSave = document.getElementById('btn-keypad-save');
-
-  const saveLabel = `✓ Guardar ${displayVal}`;
-  btnPanelSave.textContent = saveLabel;
-  btnPanelSave.disabled = !canSave;
-  btnPanelSave.classList.toggle('is-ready', isPositiveReady);
-
-  btnKeypadSave.textContent = saveLabel;
-  btnKeypadSave.disabled = !canSave;
-  btnKeypadSave.classList.toggle('is-ready', isPositiveReady);
+  const allowExplicit = isExplicitZeroReconteo || (ev.isComplete && ev.value < 0 && ronda === 1);
+  const numericTotal = ev.hasValue ? ev.value : 0;
+  updateSaveButtonsUI(numericTotal, Boolean(state.isSavingCount), '', {
+    allowExplicit,
+    displayVal
+  });
 }
 
 /**
@@ -5101,6 +5125,7 @@ function selectPriceIAValue(val, selectedIdx = -1) {
 }
 
 async function fetchPreciosMercadoIA(forzarRecarga = false) {
+  if (!state.isDesktop) return;
   if (!state.pinned || !state.session || !canUserEditStorePrice()) return;
   if (!state.pinned.priceIA) state.pinned.priceIA = createEmptyPriceIAState();
   const pIA = state.pinned.priceIA;
@@ -5367,11 +5392,40 @@ function renderPriceIAResults(containerEl, item, curPrice, parsedDraft) {
   }
 }
 
+function renderCompactPriceRefLinks(containerEl, item) {
+  if (!containerEl) return;
+  containerEl.innerHTML = '';
+  if (!item) return;
+  const links = buildRetailSearchLinks(cleanProductSearchText(item), item);
+  const shortLabels = {
+    google: 'Google',
+    promart: 'Promart',
+    sodimac: 'Sodimac'
+  };
+  const makeChip = (text, url) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.className = 'price-ref-chip';
+    a.textContent = text;
+    return a;
+  };
+  links.forEach((lk) => {
+    if (!shortLabels[lk.key]) return;
+    containerEl.appendChild(makeChip(shortLabels[lk.key], lk.url));
+  });
+  if (links.urlLens) {
+    containerEl.appendChild(makeChip('Lens', links.urlLens));
+  }
+}
+
 /**
- * Sincroniza el botón discreto "S/ 18.50" / "S/ Precio", la pill "🔍 S/" de cabecera
- * y el cajón compacto inline (Precios IA + ajuste manual opcional).
+ * Sincroniza el botón compacto "S/", la clase .is-editing-price (oculta Voz IA),
+ * la pill "🔍 S/" de cabecera (solo PC sin precio) y el cajón inline manual-primero.
  */
 function syncPinnedPrecioUI(focusInput = false) {
+  const panelEl = document.getElementById('pinned-panel');
   const btnPrecio = document.getElementById('btn-panel-precio');
   const btnHeaderIA = document.getElementById('btn-pinned-price-ia');
   const labelBtnEl = document.getElementById('panel-precio-label');
@@ -5380,12 +5434,13 @@ function syncPinnedPrecioUI(focusInput = false) {
   const storeLabelEl = document.getElementById('pinned-precio-store-label');
   const supSwitchEl = document.getElementById('pinned-precio-sup-switch');
   const actualBadgeEl = document.getElementById('pinned-precio-actual-badge');
+  const refBlockEl = document.getElementById('pinned-price-ref-block');
   const scopeSwitchEl = document.getElementById('pinned-ai-scope-switch');
   const aiBtnEl = document.getElementById('btn-buscar-precios-ia');
   const aiBtnLblEl = document.getElementById('btn-buscar-precios-ia-label');
   const aiResultsEl = document.getElementById('pinned-ai-results');
-  const manualWrapEl = document.getElementById('pinned-precio-manual-wrap');
-  const manualToggleEl = document.getElementById('btn-toggle-manual-precio');
+  const inlineLinksEl = document.getElementById('pinned-retail-chips-inline');
+  const retailDrawerEl = document.getElementById('pinned-retail-search');
   const inputEl = document.getElementById('pinned-precio-input');
   const saveBtnEl = document.getElementById('btn-save-inline-precio');
 
@@ -5394,12 +5449,17 @@ function syncPinnedPrecioUI(focusInput = false) {
   }
 
   if (!state.pinned || !canUserEditStorePrice()) {
+    if (panelEl) panelEl.classList.remove('is-editing-price');
     btnPrecio.classList.add('hidden');
     btnPrecio.classList.remove('is-open', 'has-precio');
     if (btnHeaderIA) {
       btnHeaderIA.classList.add('hidden');
       btnHeaderIA.classList.remove('is-open');
     }
+    if (refBlockEl) refBlockEl.classList.add('hidden');
+    if (aiResultsEl) aiResultsEl.classList.add('hidden');
+    if (inlineLinksEl) inlineLinksEl.innerHTML = '';
+    if (retailDrawerEl) retailDrawerEl.classList.add('hidden');
     dotEl.classList.add('hidden');
     boxEl.classList.add('hidden');
     inputEl.value = '';
@@ -5407,7 +5467,6 @@ function syncPinnedPrecioUI(focusInput = false) {
   }
 
   btnPrecio.classList.remove('hidden');
-  if (btnHeaderIA) btnHeaderIA.classList.remove('hidden');
 
   if (!state.pinned.priceIA) state.pinned.priceIA = createEmptyPriceIAState();
   const pIA = state.pinned.priceIA;
@@ -5418,6 +5477,7 @@ function syncPinnedPrecioUI(focusInput = false) {
 
   const isT4 = targetStore === 'TIENDA_4_PERFILES';
   const curPrice = getItemStorePrice(state.pinned.item, targetStore);
+  const hasExistingPrice = curPrice !== null && curPrice > 0;
   const isOpen = Boolean(state.pinned.precioOpen);
   const draftStr = String(state.pinned.precioDraft || '');
   const parsedDraft = parseDraftPriceValue(draftStr);
@@ -5427,26 +5487,29 @@ function syncPinnedPrecioUI(focusInput = false) {
     (parsedDraft === null || isNaN(parsedDraft) || curPrice === null || Math.abs(curPrice - parsedDraft) >= 0.005)
   );
 
-  // Texto del botón discreto: "S/ 18.50" si hay precio vigente (o borrador válido), o "S/ Precio" si falta
-  if (state.pinned.precioDirty && parsedDraft !== null && !isNaN(parsedDraft) && parsedDraft > 0) {
-    labelBtnEl.textContent = `S/ ${parsedDraft.toFixed(2)}`;
-    btnPrecio.classList.add('has-precio');
-  } else if (curPrice !== null && curPrice > 0) {
-    labelBtnEl.textContent = `S/ ${curPrice.toFixed(2)}`;
-    btnPrecio.classList.add('has-precio');
-  } else {
-    labelBtnEl.textContent = 'S/ Precio';
-    btnPrecio.classList.remove('has-precio');
+  // Ocultar Voz IA mientras el editor inline de precio está abierto
+  if (panelEl) {
+    panelEl.classList.toggle('is-editing-price', isOpen);
   }
 
+  // Botón inferior compacto: siempre etiqueta corta "S/"
+  labelBtnEl.textContent = 'S/';
+  btnPrecio.title = 'Poner / editar precio';
+  btnPrecio.classList.toggle('has-precio', hasExistingPrice || (parsedDraft !== null && !isNaN(parsedDraft) && parsedDraft > 0));
   btnPrecio.classList.toggle('is-open', isOpen);
-  if (btnHeaderIA) btnHeaderIA.classList.toggle('is-open', isOpen);
   dotEl.classList.toggle('hidden', !hasUnsavedDraft);
   boxEl.classList.toggle('hidden', !isOpen);
 
+  // Botón extra "🔍 S/" en cabecera: oculto en móvil y oculto cuando el ítem ya tiene precio en PC
+  const showHeaderRefBtn = Boolean(state.isDesktop && !hasExistingPrice);
+  if (btnHeaderIA) {
+    btnHeaderIA.classList.toggle('hidden', !showHeaderRefBtn);
+    btnHeaderIA.classList.toggle('is-open', isOpen && showHeaderRefBtn);
+  }
+
   storeLabelEl.textContent = isT4 ? 'Precio T4' : 'Precio T2';
   if (actualBadgeEl) {
-    actualBadgeEl.textContent = (curPrice !== null && curPrice > 0)
+    actualBadgeEl.textContent = hasExistingPrice
       ? `Actual: S/ ${curPrice.toFixed(2)}`
       : 'Sin precio';
   }
@@ -5458,43 +5521,49 @@ function syncPinnedPrecioUI(focusInput = false) {
     });
   }
 
-  if (scopeSwitchEl) {
-    scopeSwitchEl.querySelectorAll('[data-ai-scope]').forEach((chip) => {
-      chip.classList.toggle('is-active', chip.getAttribute('data-ai-scope') === pIA.scope);
-    });
+  // Bloque de búsqueda de referencia: diminuto, SOLO PC (>= 900px) y SOLO si no tiene precio (<= 0)
+  const showPriceRefBlock = Boolean(state.isDesktop && isOpen && !hasExistingPrice);
+  if (refBlockEl) {
+    refBlockEl.classList.toggle('hidden', !showPriceRefBlock);
   }
 
-  if (aiBtnEl && aiBtnLblEl) {
-    aiBtnEl.disabled = Boolean(pIA.loading);
-    aiBtnLblEl.textContent = pIA.loading ? 'Buscando precios IA...' : 'Buscar precios IA';
-  }
-
-  if (isOpen && aiResultsEl) {
-    renderPriceIAResults(aiResultsEl, state.pinned.item, curPrice, parsedDraft);
-  }
-
-  if (manualWrapEl) {
-    manualWrapEl.classList.toggle('hidden', !pIA.manualOpen);
-    if (isOpen && pIA.manualOpen) {
-      updateRetailSearchPanel('pinned-retail', state.pinned.item, false);
+  if (showPriceRefBlock) {
+    if (scopeSwitchEl) {
+      scopeSwitchEl.querySelectorAll('[data-ai-scope]').forEach((chip) => {
+        chip.classList.toggle('is-active', chip.getAttribute('data-ai-scope') === pIA.scope);
+      });
     }
-  }
-  if (manualToggleEl) {
-    manualToggleEl.textContent = pIA.manualOpen ? 'Ocultar manual' : 'Ajustar manual';
+    if (aiBtnEl && aiBtnLblEl) {
+      aiBtnEl.disabled = Boolean(pIA.loading);
+      aiBtnLblEl.textContent = pIA.loading ? 'Buscando...' : 'Buscar IA';
+    }
+    if (inlineLinksEl) {
+      renderCompactPriceRefLinks(inlineLinksEl, state.pinned.item);
+    }
+    if (aiResultsEl) {
+      renderPriceIAResults(aiResultsEl, state.pinned.item, curPrice, parsedDraft);
+    }
+    if (retailDrawerEl) {
+      retailDrawerEl.classList.toggle('hidden', !pIA.manualOpen);
+      if (pIA.manualOpen) {
+        updateRetailSearchPanel('pinned-retail', state.pinned.item, false);
+      }
+    }
+  } else {
+    if (aiResultsEl) aiResultsEl.classList.add('hidden');
+    if (retailDrawerEl) retailDrawerEl.classList.add('hidden');
   }
 
   if (inputEl.value !== draftStr) {
     inputEl.value = draftStr;
   }
-  inputEl.placeholder = curPrice !== null && curPrice > 0 ? curPrice.toFixed(2) : '0.00';
+  inputEl.placeholder = hasExistingPrice ? curPrice.toFixed(2) : '0.00';
 
   const validForDirectSave = parsedDraft !== null && !isNaN(parsedDraft) && parsedDraft > 0;
   saveBtnEl.disabled = Boolean(state.pinned.precioSaving) || !validForDirectSave;
-  saveBtnEl.textContent = state.pinned.precioSaving
-    ? 'Guardando...'
-    : (validForDirectSave ? `Grabar S/ ${parsedDraft.toFixed(2)}` : 'Grabar S/');
+  saveBtnEl.textContent = state.pinned.precioSaving ? 'Guardando...' : 'Grabar';
 
-  if (focusInput && isOpen && pIA.manualOpen) {
+  if (focusInput && isOpen) {
     requestAnimationFrame(() => {
       inputEl.focus();
       const len = inputEl.value.length;
@@ -5990,13 +6059,21 @@ function saveCountOptimistic({
   renderPinnedPanel();
   renderTable();
 
+  const activePriceAfter = getItemActivePrice(item);
+  const showDesktopNoPriceHint = Boolean(
+    state.isDesktop &&
+    canUserEditStorePrice() &&
+    !(activePriceAfter !== null && activePriceAfter > 0)
+  );
+
   const precioSuffix = precioClean !== null ? ` · S/ ${precioClean.toFixed(2)}` : '';
   playBeep('success');
   vibrate([30, 25, 30]);
-  showToast(`⏳ En cola: ${formatQty(qty)} ${item.u} (${item.c}) · ${zona}${precioSuffix}`, {
-    uuid: txId,
-    codigo: item.c
-  });
+  showToast(
+    `⏳ En cola: ${formatQty(qty)} ${item.u} (${item.c}) · ${zona}${precioSuffix}`,
+    { uuid: txId, codigo: item.c },
+    showDesktopNoPriceHint ? { priceRefCode: item.c } : null
+  );
 
   // En PC (>= 900px), devolver foco automáticamente a #search-input para encadenar el siguiente producto
   focusSearchInputOnDesktop(false);
@@ -6035,14 +6112,25 @@ function resolveDraftPriceForCountSave() {
 }
 
 function savePinnedProduct(forceZeroReconteo = false) {
-  if (!state.pinned) return false;
+  if (!state.pinned || state.isSavingCount) return false;
   const { item, ronda, condicion, expr, audioTexto, nota } = state.pinned;
 
   const draftPriceCheck = resolveDraftPriceForCountSave();
   if (!draftPriceCheck.ok) return false;
 
+  const runWithLock = (saveFn, displayTotal) => {
+    state.isSavingCount = true;
+    updateSaveButtonsUI(displayTotal, true, 'Guardando...');
+    try {
+      return saveFn();
+    } finally {
+      state.isSavingCount = false;
+      if (state.pinned) updatePinnedLiveTotalsUI();
+    }
+  };
+
   if (forceZeroReconteo && ronda >= 2) {
-    return saveCountOptimistic({
+    return runWithLock(() => saveCountOptimistic({
       item,
       cantidad: 0,
       condicion,
@@ -6052,13 +6140,13 @@ function savePinnedProduct(forceZeroReconteo = false) {
       nota,
       precio: draftPriceCheck.precio,
       almacenPrecio: draftPriceCheck.almacenPrecio
-    });
+    }), 0);
   }
 
   const trimmed = String(expr || '').trim();
   if (!trimmed) {
     if (ronda >= 2) {
-      return saveCountOptimistic({
+      return runWithLock(() => saveCountOptimistic({
         item,
         cantidad: 0,
         condicion,
@@ -6068,7 +6156,7 @@ function savePinnedProduct(forceZeroReconteo = false) {
         nota,
         precio: draftPriceCheck.precio,
         almacenPrecio: draftPriceCheck.almacenPrecio
-      });
+      }), 0);
     }
     playBeep('error');
     showToast('Ingresa una cantidad antes de guardar.');
@@ -6082,7 +6170,7 @@ function savePinnedProduct(forceZeroReconteo = false) {
     return false;
   }
 
-  return saveCountOptimistic({
+  return runWithLock(() => saveCountOptimistic({
     item,
     cantidad: ev.value,
     condicion,
@@ -6092,7 +6180,7 @@ function savePinnedProduct(forceZeroReconteo = false) {
     nota,
     precio: draftPriceCheck.precio,
     almacenPrecio: draftPriceCheck.almacenPrecio
-  });
+  }), ev.value);
 }
 
 async function undoLastSavedCount() {
@@ -6137,23 +6225,33 @@ async function undoLastSavedCount() {
   showToast(`↩ Conteo anulado (${undo.codigo}).`);
 }
 
-function showToast(message, undoPayload = null) {
+function showToast(message, undoPayload = null, options = null) {
   const bar = document.getElementById('toast-bar');
   const msgEl = document.getElementById('toast-message');
   const undoBtn = document.getElementById('btn-toast-undo');
+  const priceRefBtn = document.getElementById('btn-toast-price-ref');
 
   if (state.toastTimer) clearTimeout(state.toastTimer);
   msgEl.textContent = message;
   state.lastSavedForUndo = undoPayload;
 
+  const refCode = (state.isDesktop && options && options.priceRefCode) ? String(options.priceRefCode) : '';
+  state.lastPriceRefCode = refCode || null;
+  if (priceRefBtn) {
+    priceRefBtn.classList.toggle('hidden', !refCode);
+  }
+
   undoBtn.classList.toggle('hidden', !undoPayload);
   bar.classList.remove('hidden');
-  state.toastTimer = setTimeout(hideToast, CONFIG.TOAST_MS);
+  state.toastTimer = setTimeout(hideToast, refCode ? Math.max(CONFIG.TOAST_MS, 6000) : CONFIG.TOAST_MS);
 }
 
 function hideToast() {
   const bar = document.getElementById('toast-bar');
+  const priceRefBtn = document.getElementById('btn-toast-price-ref');
   if (bar) bar.classList.add('hidden');
+  if (priceRefBtn) priceRefBtn.classList.add('hidden');
+  state.lastPriceRefCode = null;
   if (state.toastTimer) {
     clearTimeout(state.toastTimer);
     state.toastTimer = null;
@@ -10454,6 +10552,7 @@ function bindEvents() {
     }
     if (state.pinned) {
       syncKeypadAndInputMode({ focusOnSelect: false });
+      syncPinnedPrecioUI(false);
     }
     if (state.session && state.activeTab === 'conteo' && (state.catalogViewMode !== 'list' || state.mobileViewMode !== 'tarjeta')) {
       renderTable({ preserveScroll: true });
@@ -10815,6 +10914,29 @@ function bindEvents() {
   });
 
   document.getElementById('btn-toast-undo').addEventListener('click', undoLastSavedCount);
+
+  const btnToastPriceRef = document.getElementById('btn-toast-price-ref');
+  if (btnToastPriceRef) {
+    btnToastPriceRef.addEventListener('click', () => {
+      if (!state.isDesktop || !canUserEditStorePrice()) return;
+      const code = state.lastPriceRefCode;
+      hideToast();
+      if (!code) return;
+      const item = state.catalogoMap.get(code);
+      if (!item) return;
+      if (!state.pinned || state.pinned.item.c !== code) {
+        pinProduct(item, { ronda: 1 });
+      }
+      if (!state.pinned) return;
+      state.pinned.precioOpen = true;
+      if (!state.pinned.precioDirty) {
+        const targetStore = state.pinned.precioAlmacen || getDefaultPriceStoreForSession();
+        const curPrice = getItemStorePrice(state.pinned.item, targetStore);
+        state.pinned.precioDraft = curPrice !== null && curPrice > 0 ? curPrice.toFixed(2) : '';
+      }
+      syncPinnedPrecioUI(true);
+    });
+  }
 
   // --- Buscador con debounce (~90ms) + soporte "cantidad + producto" ---
   const searchInput = document.getElementById('search-input');
@@ -11335,17 +11457,28 @@ function bindEvents() {
 
   btnSaveInlinePrecio.addEventListener('click', submitInlineStorePrice);
 
+  const btnCloseInlinePrecio = document.getElementById('btn-close-inline-precio');
+  if (btnCloseInlinePrecio) {
+    btnCloseInlinePrecio.addEventListener('click', () => {
+      if (!state.pinned) return;
+      state.pinned.precioOpen = false;
+      syncPinnedPrecioUI(false);
+      if (state.isDesktop) focusPinnedQtyInputOnDesktop();
+      else pinnedPrecioInput.blur();
+    });
+  }
+
   const btnPinnedPriceIA = document.getElementById('btn-pinned-price-ia');
   if (btnPinnedPriceIA) {
     btnPinnedPriceIA.addEventListener('click', () => {
-      if (!state.pinned || !canUserEditStorePrice()) return;
+      if (!state.isDesktop || !state.pinned || !canUserEditStorePrice()) return;
       state.pinned.precioOpen = !state.pinned.precioOpen;
       if (state.pinned.precioOpen && !state.pinned.precioDirty) {
         const targetStore = state.pinned.precioAlmacen || getDefaultPriceStoreForSession();
         const curPrice = getItemStorePrice(state.pinned.item, targetStore);
         state.pinned.precioDraft = curPrice !== null && curPrice > 0 ? curPrice.toFixed(2) : '';
       }
-      syncPinnedPrecioUI(false);
+      syncPinnedPrecioUI(state.pinned.precioOpen);
     });
   }
 
@@ -11369,16 +11502,19 @@ function bindEvents() {
 
   const btnBuscarPreciosIA = document.getElementById('btn-buscar-precios-ia');
   if (btnBuscarPreciosIA) {
-    btnBuscarPreciosIA.addEventListener('click', () => fetchPreciosMercadoIA(false));
+    btnBuscarPreciosIA.addEventListener('click', () => {
+      if (!state.isDesktop) return;
+      fetchPreciosMercadoIA(false);
+    });
   }
 
-  const btnToggleManualPrecio = document.getElementById('btn-toggle-manual-precio');
-  if (btnToggleManualPrecio) {
-    btnToggleManualPrecio.addEventListener('click', () => {
-      if (!state.pinned) return;
+  const btnToggleRetailEdit = document.getElementById('btn-toggle-retail-edit');
+  if (btnToggleRetailEdit) {
+    btnToggleRetailEdit.addEventListener('click', () => {
+      if (!state.isDesktop || !state.pinned) return;
       if (!state.pinned.priceIA) state.pinned.priceIA = createEmptyPriceIAState();
       state.pinned.priceIA.manualOpen = !state.pinned.priceIA.manualOpen;
-      syncPinnedPrecioUI(state.pinned.priceIA.manualOpen);
+      syncPinnedPrecioUI(false);
     });
   }
 
@@ -11507,6 +11643,10 @@ function bindEvents() {
     handleKeypadPress(btn.getAttribute('data-num-key'));
   });
 
+  const btnSaveCountTop = document.getElementById('btn-save-count-top');
+  if (btnSaveCountTop) {
+    btnSaveCountTop.addEventListener('click', () => savePinnedProduct(false));
+  }
   document.getElementById('btn-panel-save').addEventListener('click', () => savePinnedProduct(false));
   document.getElementById('btn-keypad-save').addEventListener('click', () => savePinnedProduct(false));
 
