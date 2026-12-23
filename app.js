@@ -5068,17 +5068,324 @@ function syncPinnedNotaUI(focusInput = false) {
   }
 }
 
+function createEmptyPriceIAState() {
+  return {
+    scope: state.lastPriceIAScope === 'arequipa' ? 'arequipa' : 'peru',
+    loading: false,
+    data: null,
+    error: '',
+    errorCode: '',
+    selectedIdx: -1,
+    manualOpen: false
+  };
+}
+
+function isPackUnitDetected(unidadDetectada, skuUnit) {
+  const det = String(unidadDetectada || '').trim().toUpperCase();
+  const sku = String(skuUnit || 'UND').trim().toUpperCase();
+  if (!det) return false;
+  const packRe = /\b(PACK|CAJA|CJ|DOCENA|DOC|BOLSA|BLISTER|JUEGO|JGO|KIT|PAR|PAQUETE|PKT|CIENT|MILLAR)\b|(?:\bX\s*(?:[2-9]|\d{2,})\b)/i;
+  const skuSingle = /^(UND|UNID|UNIDAD|PZA|PIEZA|MT|METRO|KG|LT|GLN)$/.test(sku);
+  return skuSingle && packRe.test(det);
+}
+
+function selectPriceIAValue(val, selectedIdx = -1) {
+  if (!state.pinned) return;
+  const num = roundNum(Number(val), 2);
+  if (!isFinite(num) || num <= 0) return;
+  state.pinned.precioDraft = num.toFixed(2);
+  state.pinned.precioDirty = true;
+  if (!state.pinned.priceIA) state.pinned.priceIA = createEmptyPriceIAState();
+  state.pinned.priceIA.selectedIdx = selectedIdx;
+  syncPinnedPrecioUI(false);
+}
+
+async function fetchPreciosMercadoIA(forzarRecarga = false) {
+  if (!state.pinned || !state.session || !canUserEditStorePrice()) return;
+  if (!state.pinned.priceIA) state.pinned.priceIA = createEmptyPriceIAState();
+  const pIA = state.pinned.priceIA;
+  if (pIA.loading) return;
+
+  const codigo = state.pinned.item.c;
+  const scope = pIA.scope === 'arequipa' ? 'arequipa' : 'peru';
+
+  if (!navigator.onLine) {
+    pIA.error = 'Sin conexión a internet para consultar precios IA.';
+    pIA.errorCode = 'OFFLINE';
+    pIA.data = null;
+    syncPinnedPrecioUI(false);
+    return;
+  }
+
+  pIA.loading = true;
+  pIA.error = '';
+  pIA.errorCode = '';
+  pIA.selectedIdx = -1;
+  syncPinnedPrecioUI(false);
+
+  try {
+    const res = await callGasApi('buscar_precios_mercado_ia', {
+      codigo,
+      scope,
+      forzar_recarga: Boolean(forzarRecarga)
+    });
+
+    if (!state.pinned || state.pinned.item.c !== codigo) return;
+    if (!state.pinned.priceIA) state.pinned.priceIA = createEmptyPriceIAState();
+
+    if (!res || !res.ok) {
+      state.pinned.priceIA.loading = false;
+      state.pinned.priceIA.data = null;
+      state.pinned.priceIA.errorCode = (res && res.codigo_error) || 'API_ERROR';
+      state.pinned.priceIA.error = (res && res.error) || 'No se pudieron obtener precios de mercado.';
+      syncPinnedPrecioUI(false);
+      return;
+    }
+
+    state.pinned.priceIA.loading = false;
+    state.pinned.priceIA.data = res;
+    state.pinned.priceIA.error = '';
+    state.pinned.priceIA.errorCode = '';
+    state.pinned.priceIA.selectedIdx = -1;
+    syncPinnedPrecioUI(false);
+  } catch (err) {
+    if (!state.pinned || state.pinned.item.c !== codigo) return;
+    if (!state.pinned.priceIA) state.pinned.priceIA = createEmptyPriceIAState();
+    state.pinned.priceIA.loading = false;
+    state.pinned.priceIA.data = null;
+    state.pinned.priceIA.errorCode = 'NETWORK_ERROR';
+    state.pinned.priceIA.error = (err && err.message) ? err.message : 'Error al consultar precios IA.';
+    syncPinnedPrecioUI(false);
+  }
+}
+
+function renderPriceIAResults(containerEl, item, curPrice, parsedDraft) {
+  if (!containerEl || !state.pinned) return;
+  const pIA = state.pinned.priceIA || createEmptyPriceIAState();
+  containerEl.innerHTML = '';
+
+  const showBox = Boolean(pIA.loading || pIA.error || pIA.data);
+  containerEl.classList.toggle('hidden', !showBox);
+  if (!showBox) return;
+
+  if (pIA.loading) {
+    const loadEl = document.createElement('div');
+    loadEl.className = 'precio-ai-meta-row';
+    loadEl.textContent = pIA.scope === 'arequipa'
+      ? 'Analizando foto y buscando precios en Arequipa / Perú...'
+      : 'Analizando foto y buscando precios en Perú...';
+    containerEl.appendChild(loadEl);
+    return;
+  }
+
+  const googleLinks = buildRetailSearchLinks(cleanProductSearchText(item), item);
+  const googlePeruUrl = googleLinks.length ? googleLinks[0].url : '';
+
+  if (pIA.error) {
+    const errBox = document.createElement('div');
+    errBox.className = 'precio-ai-error';
+    const errText = document.createElement('div');
+    errText.textContent = pIA.error;
+    errBox.appendChild(errText);
+    if (googlePeruUrl) {
+      const fb = document.createElement('a');
+      fb.href = googlePeruUrl;
+      fb.target = '_blank';
+      fb.rel = 'noopener noreferrer';
+      fb.className = 'precio-ai-fallback-link';
+      fb.textContent = 'Abrir Google Perú';
+      errBox.appendChild(fb);
+    }
+    containerEl.appendChild(errBox);
+    return;
+  }
+
+  const data = pIA.data;
+  if (!data) return;
+
+  // Meta row: identificación foto + chip Foto/Texto + chip Cache
+  const metaRow = document.createElement('div');
+  metaRow.className = 'precio-ai-meta-row';
+
+  const srcChip = document.createElement('span');
+  srcChip.className = 'precio-ai-chip';
+  srcChip.textContent = data.uso_foto ? 'Foto analizada' : 'Solo texto';
+  metaRow.appendChild(srcChip);
+
+  if (data.desde_cache) {
+    const cacheChip = document.createElement('span');
+    cacheChip.className = 'precio-ai-chip';
+    cacheChip.appendChild(document.createTextNode('Cache · '));
+    const refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'precio-ai-chip-btn';
+    refreshBtn.dataset.aiAction = 'refresh';
+    refreshBtn.textContent = '↻ Actualizar';
+    cacheChip.appendChild(refreshBtn);
+    metaRow.appendChild(cacheChip);
+  }
+
+  if (data.identificacion_foto) {
+    const idTxt = document.createElement('span');
+    idTxt.textContent = data.identificacion_foto;
+    metaRow.appendChild(idTxt);
+  }
+  containerEl.appendChild(metaRow);
+
+  if (data.alerta_foto_vs_texto) {
+    const alertEl = document.createElement('div');
+    alertEl.className = 'precio-ai-alert';
+    alertEl.textContent = '⚠ ' + data.alerta_foto_vs_texto;
+    containerEl.appendChild(alertEl);
+  }
+
+  const opciones = Array.isArray(data.opciones) ? data.opciones : [];
+  if (opciones.length === 0) {
+    const emptyEl = document.createElement('div');
+    emptyEl.className = 'precio-ai-meta-row';
+    emptyEl.textContent = 'Sin precios exactos verificados para este artículo.';
+    containerEl.appendChild(emptyEl);
+    if (googlePeruUrl) {
+      const fb = document.createElement('a');
+      fb.href = googlePeruUrl;
+      fb.target = '_blank';
+      fb.rel = 'noopener noreferrer';
+      fb.className = 'precio-ai-fallback-link';
+      fb.textContent = 'Abrir Google Perú';
+      containerEl.appendChild(fb);
+    }
+  } else {
+    const cardsWrap = document.createElement('div');
+    cardsWrap.className = 'precio-ai-cards';
+    const skuUnit = getProductSearchUnit(item);
+
+    opciones.forEach((op, idx) => {
+      const pVal = Number(op.precio_soles);
+      if (!isFinite(pVal) || pVal <= 0) return;
+
+      const card = document.createElement('div');
+      const isSelected = pIA.selectedIdx === idx || (pIA.selectedIdx === -1 && parsedDraft !== null && Math.abs(parsedDraft - pVal) < 0.005);
+      card.className = 'precio-ai-card' + (isSelected ? ' is-selected' : '');
+      card.setAttribute('role', 'button');
+      card.setAttribute('tabindex', '0');
+      card.dataset.aiOptionIdx = String(idx);
+      card.dataset.aiPrice = pVal.toFixed(2);
+
+      const left = document.createElement('div');
+      left.className = 'precio-ai-card-left';
+
+      const top = document.createElement('div');
+      top.className = 'precio-ai-card-top tabular-nums';
+      top.textContent = `${op.tienda || 'Tienda'} · S/ ${pVal.toFixed(2)}`;
+
+      if (op.es_oferta_tarjeta) {
+        const bCard = document.createElement('span');
+        bCard.className = 'precio-ai-badge precio-ai-badge--warn';
+        bCard.textContent = 'Tarjeta';
+        top.appendChild(bCard);
+      }
+      if (isPackUnitDetected(op.unidad_detectada, skuUnit)) {
+        const bPack = document.createElement('span');
+        bPack.className = 'precio-ai-badge precio-ai-badge--warn';
+        bPack.textContent = 'Pack?';
+        top.appendChild(bPack);
+      }
+      left.appendChild(top);
+
+      if (op.titulo || op.unidad_detectada) {
+        const tit = document.createElement('div');
+        tit.className = 'precio-ai-card-title';
+        tit.textContent = [op.titulo, op.unidad_detectada ? `[${op.unidad_detectada}]` : ''].filter(Boolean).join(' ');
+        left.appendChild(tit);
+      }
+
+      card.appendChild(left);
+
+      if (op.url_ref && /^https?:\/\//i.test(op.url_ref)) {
+        const ext = document.createElement('a');
+        ext.href = op.url_ref;
+        ext.target = '_blank';
+        ext.rel = 'noopener noreferrer';
+        ext.className = 'precio-ai-ext-link';
+        ext.title = 'Ver publicación';
+        ext.textContent = '↗';
+        card.appendChild(ext);
+      }
+
+      cardsWrap.appendChild(card);
+    });
+    containerEl.appendChild(cardsWrap);
+  }
+
+  // Pills rápidas + ajuste +/- 0.50 + indicador Δ%
+  const rango = data.rango;
+  const activeDraft = (parsedDraft !== null && isFinite(parsedDraft) && parsedDraft > 0) ? parsedDraft : null;
+  if (rango || activeDraft !== null) {
+    const pillsRow = document.createElement('div');
+    pillsRow.className = 'precio-ai-pills-row tabular-nums';
+
+    const makePill = (label, action, value) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'precio-ai-pill';
+      btn.dataset.aiPill = action;
+      if (value !== undefined) btn.dataset.aiPrice = String(value);
+      btn.textContent = label;
+      return btn;
+    };
+
+    if (rango && isFinite(Number(rango.min))) {
+      pillsRow.appendChild(makePill(`Mín. S/ ${Number(rango.min).toFixed(2)}`, 'min', rango.min));
+    }
+    if (rango && isFinite(Number(rango.mediana))) {
+      pillsRow.appendChild(makePill(`Mediana S/ ${Number(rango.mediana).toFixed(2)}`, 'mediana', rango.mediana));
+    }
+    pillsRow.appendChild(makePill('-5% ferretería', 'minus5'));
+    pillsRow.appendChild(makePill('Redond. S/ 0.50', 'round050'));
+    pillsRow.appendChild(makePill('-0.50', 'step-minus'));
+    pillsRow.appendChild(makePill('+0.50', 'step-plus'));
+
+    if (curPrice !== null && curPrice > 0 && activeDraft !== null) {
+      const diffPct = ((activeDraft - curPrice) / curPrice) * 100;
+      const absPct = Math.abs(diffPct);
+      const tag = absPct <= 5 ? 'En línea' : (diffPct > 5 ? 'Alto' : 'Bajo');
+      const deltaEl = document.createElement('span');
+      deltaEl.className = 'precio-ai-delta ' + (absPct <= 5 ? 'precio-ai-delta--ok' : (diffPct > 5 ? 'precio-ai-delta--high' : 'precio-ai-delta--low'));
+      const sign = diffPct > 0 ? '+' : '';
+      deltaEl.textContent = `Δ ${sign}${diffPct.toFixed(0)}% · ${tag}`;
+      pillsRow.appendChild(deltaEl);
+    }
+
+    containerEl.appendChild(pillsRow);
+  }
+
+  if (data.nota_mercado) {
+    const notaEl = document.createElement('p');
+    notaEl.className = 'retail-micro-note';
+    notaEl.textContent = data.nota_mercado;
+    containerEl.appendChild(notaEl);
+  }
+}
+
 /**
- * Sincroniza el botón discreto "S/ 18.50" / "S/ Precio" y su fila compacta colapsable
- * (etiqueta Precio T2 / Precio T4, selector T2 / T4 solo para SUPERVISOR, input decimal y Guardar S/).
+ * Sincroniza el botón discreto "S/ 18.50" / "S/ Precio", la pill "🔍 S/" de cabecera
+ * y el cajón compacto inline (Precios IA + ajuste manual opcional).
  */
 function syncPinnedPrecioUI(focusInput = false) {
   const btnPrecio = document.getElementById('btn-panel-precio');
+  const btnHeaderIA = document.getElementById('btn-pinned-price-ia');
   const labelBtnEl = document.getElementById('panel-precio-label');
   const dotEl = document.getElementById('panel-precio-dot');
   const boxEl = document.getElementById('pinned-precio-box');
   const storeLabelEl = document.getElementById('pinned-precio-store-label');
   const supSwitchEl = document.getElementById('pinned-precio-sup-switch');
+  const actualBadgeEl = document.getElementById('pinned-precio-actual-badge');
+  const scopeSwitchEl = document.getElementById('pinned-ai-scope-switch');
+  const aiBtnEl = document.getElementById('btn-buscar-precios-ia');
+  const aiBtnLblEl = document.getElementById('btn-buscar-precios-ia-label');
+  const aiResultsEl = document.getElementById('pinned-ai-results');
+  const manualWrapEl = document.getElementById('pinned-precio-manual-wrap');
+  const manualToggleEl = document.getElementById('btn-toggle-manual-precio');
   const inputEl = document.getElementById('pinned-precio-input');
   const saveBtnEl = document.getElementById('btn-save-inline-precio');
 
@@ -5089,6 +5396,10 @@ function syncPinnedPrecioUI(focusInput = false) {
   if (!state.pinned || !canUserEditStorePrice()) {
     btnPrecio.classList.add('hidden');
     btnPrecio.classList.remove('is-open', 'has-precio');
+    if (btnHeaderIA) {
+      btnHeaderIA.classList.add('hidden');
+      btnHeaderIA.classList.remove('is-open');
+    }
     dotEl.classList.add('hidden');
     boxEl.classList.add('hidden');
     inputEl.value = '';
@@ -5096,6 +5407,10 @@ function syncPinnedPrecioUI(focusInput = false) {
   }
 
   btnPrecio.classList.remove('hidden');
+  if (btnHeaderIA) btnHeaderIA.classList.remove('hidden');
+
+  if (!state.pinned.priceIA) state.pinned.priceIA = createEmptyPriceIAState();
+  const pIA = state.pinned.priceIA;
 
   const isSup = Boolean(state.session && state.session.rol === 'SUPERVISOR');
   const targetStore = state.pinned.precioAlmacen || getDefaultPriceStoreForSession();
@@ -5125,18 +5440,47 @@ function syncPinnedPrecioUI(focusInput = false) {
   }
 
   btnPrecio.classList.toggle('is-open', isOpen);
+  if (btnHeaderIA) btnHeaderIA.classList.toggle('is-open', isOpen);
   dotEl.classList.toggle('hidden', !hasUnsavedDraft);
   boxEl.classList.toggle('hidden', !isOpen);
-  if (isOpen) {
-    updateRetailSearchPanel('pinned-retail', state.pinned.item, false);
-  }
 
   storeLabelEl.textContent = isT4 ? 'Precio T4' : 'Precio T2';
+  if (actualBadgeEl) {
+    actualBadgeEl.textContent = (curPrice !== null && curPrice > 0)
+      ? `Actual: S/ ${curPrice.toFixed(2)}`
+      : 'Sin precio';
+  }
+
   supSwitchEl.classList.toggle('hidden', !isSup);
   if (isSup) {
     supSwitchEl.querySelectorAll('[data-price-store]').forEach((chip) => {
       chip.classList.toggle('is-active', chip.getAttribute('data-price-store') === targetStore);
     });
+  }
+
+  if (scopeSwitchEl) {
+    scopeSwitchEl.querySelectorAll('[data-ai-scope]').forEach((chip) => {
+      chip.classList.toggle('is-active', chip.getAttribute('data-ai-scope') === pIA.scope);
+    });
+  }
+
+  if (aiBtnEl && aiBtnLblEl) {
+    aiBtnEl.disabled = Boolean(pIA.loading);
+    aiBtnLblEl.textContent = pIA.loading ? 'Buscando precios IA...' : 'Buscar precios IA';
+  }
+
+  if (isOpen && aiResultsEl) {
+    renderPriceIAResults(aiResultsEl, state.pinned.item, curPrice, parsedDraft);
+  }
+
+  if (manualWrapEl) {
+    manualWrapEl.classList.toggle('hidden', !pIA.manualOpen);
+    if (isOpen && pIA.manualOpen) {
+      updateRetailSearchPanel('pinned-retail', state.pinned.item, false);
+    }
+  }
+  if (manualToggleEl) {
+    manualToggleEl.textContent = pIA.manualOpen ? 'Ocultar manual' : 'Ajustar manual';
   }
 
   if (inputEl.value !== draftStr) {
@@ -5146,9 +5490,11 @@ function syncPinnedPrecioUI(focusInput = false) {
 
   const validForDirectSave = parsedDraft !== null && !isNaN(parsedDraft) && parsedDraft > 0;
   saveBtnEl.disabled = Boolean(state.pinned.precioSaving) || !validForDirectSave;
-  saveBtnEl.textContent = state.pinned.precioSaving ? 'Guardando...' : 'Guardar S/';
+  saveBtnEl.textContent = state.pinned.precioSaving
+    ? 'Guardando...'
+    : (validForDirectSave ? `Grabar S/ ${parsedDraft.toFixed(2)}` : 'Grabar S/');
 
-  if (focusInput && isOpen) {
+  if (focusInput && isOpen && pIA.manualOpen) {
     requestAnimationFrame(() => {
       inputEl.focus();
       const len = inputEl.value.length;
@@ -5199,6 +5545,7 @@ async function submitInlineStorePrice() {
     });
 
     await applyStorePriceToCatalogItem(item.c, targetStore, parsed);
+    renderTable({ preserveScroll: true });
 
     if (state.pinned && state.pinned.item.c === item.c) {
       state.pinned.precioSaving = false;
@@ -5332,6 +5679,7 @@ function pinProduct(item, options = {}) {
     precioDirty: hasInitPrecio,
     precioOpen: hasInitPrecio,
     precioSaving: false,
+    priceIA: createEmptyPriceIAState(),
     decWarning: '',
     audioTexto,
     logData: hasCachedLog ? cachedLog.data : null,
@@ -10986,6 +11334,114 @@ function bindEvents() {
   });
 
   btnSaveInlinePrecio.addEventListener('click', submitInlineStorePrice);
+
+  const btnPinnedPriceIA = document.getElementById('btn-pinned-price-ia');
+  if (btnPinnedPriceIA) {
+    btnPinnedPriceIA.addEventListener('click', () => {
+      if (!state.pinned || !canUserEditStorePrice()) return;
+      state.pinned.precioOpen = !state.pinned.precioOpen;
+      if (state.pinned.precioOpen && !state.pinned.precioDirty) {
+        const targetStore = state.pinned.precioAlmacen || getDefaultPriceStoreForSession();
+        const curPrice = getItemStorePrice(state.pinned.item, targetStore);
+        state.pinned.precioDraft = curPrice !== null && curPrice > 0 ? curPrice.toFixed(2) : '';
+      }
+      syncPinnedPrecioUI(false);
+    });
+  }
+
+  const pinnedAiScopeSwitch = document.getElementById('pinned-ai-scope-switch');
+  if (pinnedAiScopeSwitch) {
+    pinnedAiScopeSwitch.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-ai-scope]');
+      if (!chip || !state.pinned) return;
+      const nextScope = chip.getAttribute('data-ai-scope') === 'arequipa' ? 'arequipa' : 'peru';
+      if (!state.pinned.priceIA) state.pinned.priceIA = createEmptyPriceIAState();
+      if (state.pinned.priceIA.scope === nextScope) return;
+      state.pinned.priceIA.scope = nextScope;
+      state.lastPriceIAScope = nextScope;
+      state.pinned.priceIA.data = null;
+      state.pinned.priceIA.error = '';
+      state.pinned.priceIA.errorCode = '';
+      state.pinned.priceIA.selectedIdx = -1;
+      syncPinnedPrecioUI(false);
+    });
+  }
+
+  const btnBuscarPreciosIA = document.getElementById('btn-buscar-precios-ia');
+  if (btnBuscarPreciosIA) {
+    btnBuscarPreciosIA.addEventListener('click', () => fetchPreciosMercadoIA(false));
+  }
+
+  const btnToggleManualPrecio = document.getElementById('btn-toggle-manual-precio');
+  if (btnToggleManualPrecio) {
+    btnToggleManualPrecio.addEventListener('click', () => {
+      if (!state.pinned) return;
+      if (!state.pinned.priceIA) state.pinned.priceIA = createEmptyPriceIAState();
+      state.pinned.priceIA.manualOpen = !state.pinned.priceIA.manualOpen;
+      syncPinnedPrecioUI(state.pinned.priceIA.manualOpen);
+    });
+  }
+
+  const pinnedAiResults = document.getElementById('pinned-ai-results');
+  if (pinnedAiResults) {
+    pinnedAiResults.addEventListener('click', (e) => {
+      if (!state.pinned) return;
+      if (e.target.closest('a.precio-ai-ext-link, a.precio-ai-fallback-link')) return;
+
+      const refreshBtn = e.target.closest('[data-ai-action="refresh"]');
+      if (refreshBtn) {
+        fetchPreciosMercadoIA(true);
+        return;
+      }
+
+      const card = e.target.closest('[data-ai-option-idx]');
+      if (card) {
+        const idx = Number(card.getAttribute('data-ai-option-idx'));
+        const pVal = Number(card.getAttribute('data-ai-price'));
+        if (isFinite(pVal) && pVal > 0) {
+          vibrate(15);
+          selectPriceIAValue(pVal, idx);
+        }
+        return;
+      }
+
+      const pill = e.target.closest('[data-ai-pill]');
+      if (pill) {
+        const act = pill.getAttribute('data-ai-pill');
+        const pIA = state.pinned.priceIA || createEmptyPriceIAState();
+        const curDraft = parseDraftPriceValue(state.pinned.precioDraft);
+        const curStore = state.pinned.precioAlmacen || getDefaultPriceStoreForSession();
+        const curPrice = getItemStorePrice(state.pinned.item, curStore);
+        const baseVal = (curDraft !== null && curDraft > 0)
+          ? curDraft
+          : (pIA.data && pIA.data.rango && pIA.data.rango.mediana
+            ? Number(pIA.data.rango.mediana)
+            : (curPrice !== null && curPrice > 0 ? curPrice : null));
+
+        if (act === 'min' || act === 'mediana') {
+          const val = Number(pill.getAttribute('data-ai-price'));
+          if (isFinite(val) && val > 0) selectPriceIAValue(val, -1);
+        } else if (act === 'minus5' && baseVal !== null) {
+          selectPriceIAValue(Math.max(0.01, baseVal * 0.95), -1);
+        } else if (act === 'round050' && baseVal !== null) {
+          selectPriceIAValue(Math.max(0.5, Math.round(baseVal * 2) / 2), -1);
+        } else if (act === 'step-minus' && baseVal !== null) {
+          selectPriceIAValue(Math.max(0.01, baseVal - 0.5), -1);
+        } else if (act === 'step-plus' && baseVal !== null) {
+          selectPriceIAValue(baseVal + 0.5, -1);
+        }
+      }
+    });
+    pinnedAiResults.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const card = e.target.closest('[data-ai-option-idx]');
+      if (!card) return;
+      e.preventDefault();
+      const idx = Number(card.getAttribute('data-ai-option-idx'));
+      const pVal = Number(card.getAttribute('data-ai-price'));
+      if (isFinite(pVal) && pVal > 0) selectPriceIAValue(pVal, idx);
+    });
+  }
 
   const pinnedRetailQuery = document.getElementById('pinned-retail-query');
   const pinnedRetailChips = document.getElementById('pinned-retail-chips');
