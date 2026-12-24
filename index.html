@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=27">
+  <link rel="stylesheet" href="./styles.css?v=28">
 </head>
 
 <body>
@@ -269,6 +269,9 @@
               <span id="pinned-unidad" class="badge-unit">UND</span>
               <span id="pinned-dec-badge" class="badge-neutral">Enteros</span>
               <span id="pinned-stock-badge" class="badge-neutral hidden">Sist: 0</span>
+              <button type="button" id="pinned-header-price-badge"
+                class="badge-header-price badge-header-price--empty tabular-nums hidden"
+                title="Precio actual guardado en el sistema (toca para editar)">Sin precio</button>
               <span id="pinned-inactivo-badge" class="badge-inact hidden">INACT</span>
             </div>
 
@@ -310,11 +313,11 @@
               </div>
             </div>
 
-            <div id="pinned-dec-warning" class="dec-warning-box hidden"></div>
-            <div id="pinned-diff-warning" class="diff-warning-banner hidden" role="status" aria-live="polite"></div>
+            <div id="pinned-dec-warning" class="dec-warning-box hidden" aria-hidden="true"></div>
+            <div id="pinned-diff-warning" class="diff-warning-strip" role="status" aria-live="polite"></div>
 
             <!-- Condición (chips tonales suaves) -->
-            <div class="chips-group-row no-select">
+            <div class="chips-group-row chips-group-row--cond no-select">
               <span class="chips-label">Cond.</span>
               <div id="pinned-condiciones" class="cond-chips-grid">
                 <button type="button" data-cond="BUENO" class="tonal-chip is-active-ok">BUENO</button>
@@ -326,7 +329,7 @@
             </div>
 
             <!-- Zona (chips tonales suaves) -->
-            <div id="pinned-zonas-bar" class="chips-group-row no-select">
+            <div id="pinned-zonas-bar" class="chips-group-row chips-group-row--zona no-select">
               <span class="chips-label">Zona</span>
               <div id="pinned-zonas-chips" class="zonas-scroll-strip"></div>
               <button type="button" id="btn-add-zona" class="btn-add-chip" title="Agregar zona">+</button>
@@ -344,7 +347,7 @@
                 title="Agregar observación opcional">
                 <span aria-hidden="true">📝</span>
                 <span>Nota</span>
-                <span id="panel-nota-dot" class="nota-indicator-dot hidden" aria-hidden="true"></span>
+                <span id="panel-nota-dot" class="nota-indicator-dot nota-indicator-dot--blue hidden" aria-hidden="true"></span>
               </button>
               <button type="button" id="btn-panel-precio" class="btn-capture-tool btn-capture-precio tabular-nums"
                 title="Poner / editar precio">
@@ -355,8 +358,8 @@
                 title="Mostrar u ocultar teclado numérico 123">123</button>
             </div>
 
-            <!-- Cajón compacto inline de precios: campo manual SIEMPRE primero + micro-ref solo PC sin precio -->
-            <div id="pinned-precio-box" class="precio-collapse-box hidden">
+            <!-- Cajón compacto inline de precios: campo manual SIEMPRE primero + 3 estados claros + micro-ref solo PC sin precio -->
+            <div id="pinned-precio-box" class="precio-collapse-box is-state-sin_precio hidden">
               <div class="precio-manual-top-row">
                 <div class="precio-input-wrap">
                   <span class="precio-prefix">S/</span>
@@ -379,8 +382,9 @@
                       class="precio-sup-chip is-active">T2</button>
                     <button type="button" data-price-store="TIENDA_4_PERFILES" class="precio-sup-chip">T4</button>
                   </div>
-                  <span id="pinned-precio-actual-badge" class="precio-actual-badge tabular-nums">Sin precio</span>
+                  <span id="pinned-precio-actual-badge" class="precio-state-pill is-sin_precio tabular-nums">Sin precio</span>
                 </div>
+                <p id="pinned-precio-diff-hint" class="precio-diff-hint hidden"></p>
               </div>
 
               <div id="pinned-price-ref-block" class="price-ref-search-block hidden">
@@ -423,35 +427,6 @@
               <input id="pinned-nota-input" type="text" maxlength="180" autocomplete="off"
                 placeholder="Observación opcional (ej. falta tapa, en esquina...)" class="nota-slim-input">
             </div>
-
-            <!-- Teclado numérico propio en pantalla (cerrado en PC por defecto, abierto en celular por defecto) -->
-            <div id="keypad-box" class="keypad-box no-select hidden">
-              <div id="numeric-keypad-grid" class="keypad-grid">
-                <button type="button" data-num-key="7" class="num-key">7</button>
-                <button type="button" data-num-key="8" class="num-key">8</button>
-                <button type="button" data-num-key="9" class="num-key">9</button>
-                <button type="button" data-num-key="BACK" class="num-key num-key--back"
-                  title="Borrar último carácter">⌫</button>
-
-                <button type="button" data-num-key="4" class="num-key">4</button>
-                <button type="button" data-num-key="5" class="num-key">5</button>
-                <button type="button" data-num-key="6" class="num-key">6</button>
-                <button type="button" data-num-key="+" class="num-key num-key--op" title="Sumar">+</button>
-
-                <button type="button" data-num-key="1" class="num-key">1</button>
-                <button type="button" data-num-key="2" class="num-key">2</button>
-                <button type="button" data-num-key="3" class="num-key">3</button>
-                <button type="button" data-num-key="-" class="num-key num-key--op" title="Restar">−</button>
-
-                <button type="button" id="btn-keypad-clear" data-num-key="CLEAR" class="num-key num-key--clear"
-                  title="Limpiar cantidad">C</button>
-                <button type="button" data-num-key="0" class="num-key">0</button>
-                <button type="button" id="btn-keypad-dot" data-num-key="." class="num-key"
-                  title="Punto decimal">.</button>
-                <button type="button" data-num-key="*" class="num-key num-key--op" title="Multiplicar">×</button>
-              </div>
-              <button type="button" id="btn-keypad-save" class="btn-keypad-save">✓ Guardar 0</button>
-            </div>
           </div>
 
           <!-- Sección siempre visible: Historial de tomas (log_producto) -->
@@ -465,6 +440,35 @@
               <div class="history-empty">Consultando historial...</div>
             </div>
           </section>
+        </div>
+
+        <!-- Teclado numérico propio fijo fuera de la zona scrolleable (cerrado en PC por defecto, abierto en celular por defecto) -->
+        <div id="keypad-box" class="keypad-box no-select hidden">
+          <div id="numeric-keypad-grid" class="keypad-grid">
+            <button type="button" data-num-key="7" class="num-key">7</button>
+            <button type="button" data-num-key="8" class="num-key">8</button>
+            <button type="button" data-num-key="9" class="num-key">9</button>
+            <button type="button" data-num-key="BACK" class="num-key num-key--back"
+              title="Borrar último carácter">⌫</button>
+
+            <button type="button" data-num-key="4" class="num-key">4</button>
+            <button type="button" data-num-key="5" class="num-key">5</button>
+            <button type="button" data-num-key="6" class="num-key">6</button>
+            <button type="button" data-num-key="+" class="num-key num-key--op" title="Sumar">+</button>
+
+            <button type="button" data-num-key="1" class="num-key">1</button>
+            <button type="button" data-num-key="2" class="num-key">2</button>
+            <button type="button" data-num-key="3" class="num-key">3</button>
+            <button type="button" data-num-key="-" class="num-key num-key--op" title="Restar">−</button>
+
+            <button type="button" id="btn-keypad-clear" data-num-key="CLEAR" class="num-key num-key--clear"
+              title="Limpiar cantidad">C</button>
+            <button type="button" data-num-key="0" class="num-key">0</button>
+            <button type="button" id="btn-keypad-dot" data-num-key="." class="num-key"
+              title="Punto decimal">.</button>
+            <button type="button" data-num-key="*" class="num-key num-key--op" title="Multiplicar">×</button>
+          </div>
+          <button type="button" id="btn-keypad-save" class="btn-keypad-save">✓ Guardar 0</button>
         </div>
       </aside>
     </div>
@@ -1032,7 +1036,24 @@
     </div>
   </div>
 
-  <script src="./app.js?v=27"></script>
+  <!-- ===================================================================== -->
+  <!-- MODAL 10: CONFIRMACIÓN DE POSIBLE ERROR DE TIPEO AL GUARDAR           -->
+  <!-- ===================================================================== -->
+  <div id="modal-typo-confirm" class="modal-overlay hidden">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 class="modal-title" style="color:#991B1B;">⚠ Posible error de tipeo</h2>
+        <button type="button" data-close-modal="modal-typo-confirm" class="btn-close-panel">×</button>
+      </div>
+      <div id="modal-typo-detail" class="typo-confirm-detail tabular-nums"></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-typo-corregir" class="btn-modal-secondary">Corregir</button>
+        <button type="button" id="btn-typo-guardar-igual" class="btn-modal-primary btn-modal-danger">Guardar igual</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js?v=28"></script>
 </body>
 
 </html>
