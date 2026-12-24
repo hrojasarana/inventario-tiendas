@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Inventario IA — Toma Física</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=28">
+  <link rel="stylesheet" href="./styles.css?v=29">
 </head>
 
 <body>
@@ -278,17 +278,20 @@
             <div class="detail-top-actions">
               <button type="button" id="btn-pinned-price-ia" class="icon-pill-btn icon-pill-btn--price-ia hidden"
                 title="Buscar precios IA en Perú / Arequipa">🔍 S/</button>
-              <button type="button" id="btn-pinned-photo" class="icon-pill-btn" title="Foto del producto">📷
-                Foto</button>
               <button type="button" id="btn-unpin" class="btn-close-panel" title="Cerrar panel (Esc)">×</button>
             </div>
           </div>
 
           <div class="detail-product-row">
-            <button type="button" id="btn-pinned-thumb" class="detail-thumb-btn hidden" title="Ver foto ampliada"
-              aria-label="Ver foto ampliada del producto">
-              <img id="pinned-thumb-img" class="detail-thumb-img" alt="" width="46" height="46" loading="lazy"
+            <button type="button" id="btn-pinned-thumb" class="detail-thumb-btn detail-thumb-btn--empty"
+              title="Tomar o agregar foto" aria-label="Tomar o agregar foto del producto">
+              <img id="pinned-thumb-img" class="detail-thumb-img hidden" alt="" width="48" height="48" loading="lazy"
                 decoding="async">
+              <span id="pinned-thumb-empty" class="detail-thumb-empty">
+                <span class="detail-thumb-cam" aria-hidden="true">📷</span>
+                <span class="detail-thumb-plus">+ Foto</span>
+              </span>
+              <span id="pinned-thumb-badge" class="detail-thumb-badge hidden" aria-hidden="true">✎</span>
             </button>
             <div class="detail-product-text">
               <p id="pinned-desc" class="detail-desc line-clamp-2"></p>
@@ -320,11 +323,11 @@
             <div class="chips-group-row chips-group-row--cond no-select">
               <span class="chips-label">Cond.</span>
               <div id="pinned-condiciones" class="cond-chips-grid">
-                <button type="button" data-cond="BUENO" class="tonal-chip is-active-ok">BUENO</button>
-                <button type="button" data-cond="DAÑADO" class="tonal-chip">DAÑADO</button>
-                <button type="button" data-cond="RETAZO" class="tonal-chip">RETAZO</button>
-                <button type="button" data-cond="CUSTODIA" class="tonal-chip">CUSTODIA</button>
-                <button type="button" data-cond="VENCIDO" class="tonal-chip tonal-chip--vencido">VENCIDO</button>
+                <button type="button" data-cond="BUENO" class="tonal-chip is-active-ok">Bueno</button>
+                <button type="button" data-cond="DAÑADO" class="tonal-chip">Dañado</button>
+                <button type="button" data-cond="RETAZO" class="tonal-chip">Retazo</button>
+                <button type="button" data-cond="CUSTODIA" class="tonal-chip">Custodia</button>
+                <button type="button" data-cond="VENCIDO" class="tonal-chip tonal-chip--vencido">Vencido</button>
               </div>
             </div>
 
@@ -442,8 +445,29 @@
           </section>
         </div>
 
-        <!-- Teclado numérico propio fijo fuera de la zona scrolleable (cerrado en PC por defecto, abierto en celular por defecto) -->
-        <div id="keypad-box" class="keypad-box no-select hidden">
+        <!-- Teclado numérico DUAL fijo (CANT. vs PRECIO S/) fuera de la zona scrolleable -->
+        <div id="keypad-box" class="keypad-box no-select hidden" data-keypad-mode="qty">
+          <!-- Barra superior de 34px: modo + accesos rápidos + ocultar -->
+          <div class="keypad-mode-bar">
+            <div class="keypad-mode-strip" id="keypad-mode-strip-qty">
+              <span class="keypad-mode-pill keypad-mode-pill--qty">● CANT.</span>
+              <button type="button" data-qty-quick="1" class="keypad-quick-chip keypad-quick-chip--qty">+1</button>
+              <button type="button" data-qty-quick="6" class="keypad-quick-chip keypad-quick-chip--qty">+6</button>
+              <span id="keypad-qty-unit-hint" class="keypad-unit-hint truncate">UND</span>
+            </div>
+            <div class="keypad-mode-strip hidden" id="keypad-mode-strip-price">
+              <span class="keypad-mode-pill keypad-mode-pill--price">● PRECIO</span>
+              <button type="button" data-price-delta="-1" class="keypad-quick-chip keypad-quick-chip--price-neg">−1</button>
+              <button type="button" data-price-delta="-0.5" class="keypad-quick-chip keypad-quick-chip--price-neg">−.50</button>
+              <button type="button" data-price-delta="0.5" class="keypad-quick-chip keypad-quick-chip--price-pos">+.50</button>
+              <button type="button" data-price-delta="1" class="keypad-quick-chip keypad-quick-chip--price-pos">+1</button>
+              <button type="button" data-price-delta="5" class="keypad-quick-chip keypad-quick-chip--price-pos">+5</button>
+            </div>
+            <button type="button" id="btn-keypad-collapse" class="keypad-collapse-btn" title="Ocultar teclado"
+              aria-label="Ocultar teclado">⌄</button>
+          </div>
+
+          <!-- Grid 4x4 CANT. -->
           <div id="numeric-keypad-grid" class="keypad-grid">
             <button type="button" data-num-key="7" class="num-key">7</button>
             <button type="button" data-num-key="8" class="num-key">8</button>
@@ -468,7 +492,41 @@
               title="Punto decimal">.</button>
             <button type="button" data-num-key="*" class="num-key num-key--op" title="Multiplicar">×</button>
           </div>
+
+          <!-- Grid 4x4 PRECIO S/ (misma ubicación exacta de 0–9 y . y mismo alto) -->
+          <div id="price-keypad-grid" class="keypad-grid hidden">
+            <button type="button" data-price-key="7" class="num-key">7</button>
+            <button type="button" data-price-key="8" class="num-key">8</button>
+            <button type="button" data-price-key="9" class="num-key">9</button>
+            <button type="button" data-price-key="BACK" class="num-key num-key--back"
+              title="Borrar último dígito">⌫</button>
+
+            <button type="button" data-price-key="4" class="num-key">4</button>
+            <button type="button" data-price-key="5" class="num-key">5</button>
+            <button type="button" data-price-key="6" class="num-key">6</button>
+            <button type="button" data-price-key="CLEAR" class="num-key num-key--clear"
+              title="Limpiar precio">C</button>
+
+            <button type="button" data-price-key="1" class="num-key">1</button>
+            <button type="button" data-price-key="2" class="num-key">2</button>
+            <button type="button" data-price-key="3" class="num-key">3</button>
+            <button type="button" data-price-key="ROUND_HALF" class="num-key num-key--price-round"
+              title="Redondear al múltiplo de S/ 0.50 más cercano">Red .50</button>
+
+            <button type="button" data-price-key="00" class="num-key num-key--00" title="Doble cero">00</button>
+            <button type="button" data-price-key="0" class="num-key">0</button>
+            <button type="button" data-price-key="." class="num-key" title="Punto decimal">.</button>
+            <button type="button" id="btn-price-keypad-save-key" data-price-key="SAVE"
+              class="num-key num-key--price-save" title="Grabar precio">Grabar</button>
+          </div>
+
+          <!-- Barra inferior de altura fija idéntica en ambos modos -->
           <button type="button" id="btn-keypad-save" class="btn-keypad-save">✓ Guardar 0</button>
+          <div id="price-keypad-footer" class="price-keypad-footer hidden">
+            <span id="price-keypad-footer-text" class="price-keypad-footer-text tabular-nums">Toca Grabar para guardar</span>
+            <button type="button" id="btn-price-keypad-confirm" class="btn-price-keypad-confirm hidden">Confirmar</button>
+            <button type="button" id="btn-price-keypad-cancel" class="btn-price-keypad-cancel hidden">Cancelar</button>
+          </div>
         </div>
       </aside>
     </div>
@@ -1053,7 +1111,7 @@
     </div>
   </div>
 
-  <script src="./app.js?v=28"></script>
+  <script src="./app.js?v=29"></script>
 </body>
 
 </html>

@@ -128,13 +128,15 @@ const state = {
   // Responsive + Producto seleccionado (Panel derecho en PC / Bottom Sheet en celular)
   isDesktop: desktopMql.matches,
   keypadOpen: !desktopMql.matches,
+  keypadMode: 'qty', // 'qty' | 'price'
+  useNativeKeyboard: false,
   keypadUserToggled: false,
   lastSupervisorPriceStore: '',
   diffWarningTimer: null,
   priceConfirmCloseTimer: null,
   priceSavedAtMap: {},
   pendingTypoConfirm: null,
-  pinned: null, // { item, ronda, ubicacionesRonda1, condicion, expr: '', nota: '', notaOpen: false, precioAlmacen: '', precioDraft: '', precioDirty: false, precioOpen: false, precioSaving: false, precioError: '', precioJustSaved: false, decWarning: '', audioTexto: '', logData: null, logLoading: false }
+  pinned: null, // { item, ronda, ubicacionesRonda1, condicion, expr: '', nota: '', notaOpen: false, precioAlmacen: '', precioDraft: '', precioDirty: false, precioOpen: false, precioSaving: false, precioError: '', precioJustSaved: false, precioConfirmExtreme: null, decWarning: '', audioTexto: '', logData: null, logLoading: false }
 
   // Caché en memoria log_producto (Stale-While-Revalidate + descarte secuencial, v10)
   logCache: new Map(), // clave: "id_bloque|almacen|codigo" -> { data, fetchedAt, t, n }
@@ -4116,6 +4118,7 @@ function navigateTableByKeyboard(delta) {
       precioSaving: false,
       precioError: '',
       precioJustSaved: false,
+      precioConfirmExtreme: null,
       priceIA: createEmptyPriceIAState(),
       decWarning: '',
       audioTexto: (vp && vp.audioTexto) ? vp.audioTexto : '',
@@ -4916,13 +4919,81 @@ function renderReconteoList() {
  * 9. PANEL DIVIDIDO (PC) / BOTTOM SHEET (MÓVIL) + TECLADO DIFERENCIADO
  * ============================================================================ */
 
+const TITLE_CASE_ACRONYMS = new Set([
+  'LED', 'PVC', 'EPP', 'UND', 'PAR', 'MTR', 'MTS', 'KG', 'GR', 'LT', 'ML', 'GL',
+  'MM', 'CM', 'HP', 'W', 'V', 'AC', 'DC', 'E27', 'E14', 'T2', 'T4', 'S/M', 'C30',
+  'IP65', 'USB', 'INOX', 'GALV', 'ABS', 'HDPE'
+]);
+
+/**
+ * Convierte texto en MAYÚSCULAS a nombre propio / tipo oración legible SOLO para visualización,
+ * conservando siglas técnicas/ferreteras y patrones como 7W, 50W, 3/4" o 1/2".
+ */
+function toDisplayTitleCase(str) {
+  const raw = String(str === undefined || str === null ? '' : str).trim();
+  if (!raw) return '';
+  const tokens = raw.split(/(\s+)/);
+  let seenWord = false;
+  return tokens.map((tok) => {
+    if (!tok || /^\s+$/.test(tok)) return tok;
+    const isFirstWord = !seenWord;
+    seenWord = true;
+    // Separar signos de puntuación externos (paréntesis, comas)
+    const m = tok.match(/^([("'\[¡¿]*)([^)"'\].,;:!?]+?)([)"'\].,;:!?]*)$/);
+    const lead = m ? m[1] : '';
+    const core = m ? m[2] : tok;
+    const trail = m ? m[3] : '';
+    const upper = core.toUpperCase();
+
+    const isTechPattern =
+      TITLE_CASE_ACRONYMS.has(upper) ||
+      /^\d+(?:\.\d+)?[A-Z]{1,3}"?$/.test(upper) ||
+      /^[A-Z]{1,3}\d+[A-Z0-9]*$/.test(upper) ||
+      /^\d+\/\d+"?$/.test(upper);
+
+    if (isTechPattern) {
+      return lead + upper + trail;
+    }
+
+    const lower = core.toLowerCase();
+    if (isFirstWord) {
+      return lead + lower.charAt(0).toUpperCase() + lower.slice(1) + trail;
+    }
+    return lead + lower + trail;
+  }).join('');
+}
+
+function applyPriceDelta(currentRaw, delta) {
+  const d = Number(delta);
+  if (!Number.isFinite(d)) return '0.00';
+  const parsed = parseDraftPriceValue(currentRaw);
+  const base = (parsed !== null && Number.isFinite(parsed) && parsed > 0) ? parsed : 0;
+  const next = Math.max(0, roundNum(base + d, 2));
+  return next.toFixed(2);
+}
+
+function roundToHalf(val) {
+  const n = typeof val === 'number' ? val : Number(parseDraftPriceValue(val));
+  if (!Number.isFinite(n) || n <= 0) return '0.00';
+  return (Math.max(0, Math.round(n * 2) / 2)).toFixed(2);
+}
+
+function isExtremePriceChange(curPrice, newPrice) {
+  const prev = Number(curPrice);
+  const next = Number(newPrice);
+  if (!Number.isFinite(prev) || prev <= 0 || !Number.isFinite(next) || next < 0) {
+    return false;
+  }
+  return Math.abs(next - prev) / prev > 0.50 + 1e-9;
+}
+
 function renderZonasChips() {
   const container = document.getElementById('pinned-zonas-chips');
   if (!container) return;
   let html = '';
   state.zonas.forEach((z) => {
     const active = z === state.zonaActiva;
-    html += `<button type="button" data-zona-chip="${escapeHtml(z)}" class="tonal-chip${active ? ' is-active' : ''}">${escapeHtml(z)}</button>`;
+    html += `<button type="button" data-zona-chip="${escapeHtml(z)}" class="tonal-chip${active ? ' is-active' : ''}">${escapeHtml(toDisplayTitleCase(z))}</button>`;
   });
   container.innerHTML = html;
 }
@@ -5758,7 +5829,10 @@ function syncPinnedPrecioUI(focusInput = false) {
 
   if (diffHintEl) {
     let hintText = '';
-    if (visualKey === 'error') {
+    const extremeConfirm = state.pinned.precioConfirmExtreme;
+    if (extremeConfirm && editorState.inputPrice !== null && Math.abs(editorState.inputPrice - extremeConfirm.newPrice) < 0.005) {
+      hintText = `¿Seguro? S/ ${extremeConfirm.oldPrice.toFixed(2)} → S/ ${extremeConfirm.newPrice.toFixed(2)} · Toca Confirmar`;
+    } else if (visualKey === 'error') {
       hintText = String(state.pinned.precioError || 'No se pudo guardar en el servidor. Reintenta.');
     } else if (visualKey === 'pending_sync') {
       hintText = 'Hay un cambio de precio en la cola local esperando sincronizar.';
@@ -5778,7 +5852,7 @@ function syncPinnedPrecioUI(focusInput = false) {
       hintText = `Guardado hoy a las ${savedMeta.time}.`;
     }
     diffHintEl.textContent = hintText;
-    diffHintEl.className = `precio-diff-hint is-${visualKey}${hintText ? '' : ' hidden'}`;
+    diffHintEl.className = `precio-diff-hint is-${extremeConfirm ? 'error' : visualKey}${hintText ? '' : ' hidden'}`;
   }
 
   supSwitchEl.classList.toggle('hidden', !isSup);
@@ -5826,31 +5900,96 @@ function syncPinnedPrecioUI(focusInput = false) {
   }
   inputEl.placeholder = hasExistingPrice ? curPrice.toFixed(2) : '0.00';
 
-  // Botón Grabar según estado explícito
+  // Botón Grabar según estado explícito (sincroniza botón inline + tecla del keypad PRECIO + barra inferior)
+  const priceKeySaveBtn = document.getElementById('btn-price-keypad-save-key');
+  const priceFooterEl = document.getElementById('price-keypad-footer');
+  const priceFooterTextEl = document.getElementById('price-keypad-footer-text');
+  const priceConfirmBtn = document.getElementById('btn-price-keypad-confirm');
+  const priceCancelBtn = document.getElementById('btn-price-keypad-cancel');
+  const extremeConfirm = state.pinned.precioConfirmExtreme && editorState.inputPrice !== null &&
+    Math.abs(editorState.inputPrice - state.pinned.precioConfirmExtreme.newPrice) < 0.005
+    ? state.pinned.precioConfirmExtreme
+    : null;
+
   saveBtnEl.classList.remove('is-ready', 'is-error');
+  if (priceKeySaveBtn) priceKeySaveBtn.classList.remove('is-error');
   if (visualKey === 'saving') {
     saveBtnEl.disabled = true;
     saveBtnEl.textContent = 'Grabando...';
+    if (priceKeySaveBtn) { priceKeySaveBtn.disabled = true; priceKeySaveBtn.textContent = '...'; }
+  } else if (extremeConfirm) {
+    saveBtnEl.disabled = false;
+    saveBtnEl.textContent = 'Confirmar';
+    saveBtnEl.classList.add('is-error');
+    if (priceKeySaveBtn) { priceKeySaveBtn.disabled = false; priceKeySaveBtn.textContent = 'OK?'; priceKeySaveBtn.classList.add('is-error'); }
   } else if (visualKey === 'error') {
     saveBtnEl.disabled = !(editorState.inputPrice !== null && editorState.inputPrice > 0);
     saveBtnEl.textContent = 'Reintentar';
     if (!saveBtnEl.disabled) saveBtnEl.classList.add('is-error');
+    if (priceKeySaveBtn) {
+      priceKeySaveBtn.disabled = saveBtnEl.disabled;
+      priceKeySaveBtn.textContent = 'Reint.';
+      if (!saveBtnEl.disabled) priceKeySaveBtn.classList.add('is-error');
+    }
   } else if (visualKey === 'sin_guardar' && editorState.canSave && editorState.inputPrice !== null) {
     saveBtnEl.disabled = false;
     saveBtnEl.textContent = `Grabar S/ ${editorState.inputPrice.toFixed(2)}`;
     saveBtnEl.classList.add('is-ready');
+    if (priceKeySaveBtn) { priceKeySaveBtn.disabled = false; priceKeySaveBtn.textContent = 'Grabar'; }
   } else if (visualKey === 'grabado' || visualKey === 'saved_just_now') {
     saveBtnEl.disabled = true;
     saveBtnEl.textContent = 'Grabado';
+    if (priceKeySaveBtn) { priceKeySaveBtn.disabled = true; priceKeySaveBtn.textContent = '✓ OK'; }
   } else if (visualKey === 'pending_sync') {
     saveBtnEl.disabled = true;
     saveBtnEl.textContent = 'Pendiente';
+    if (priceKeySaveBtn) { priceKeySaveBtn.disabled = true; priceKeySaveBtn.textContent = 'Sync'; }
   } else {
     saveBtnEl.disabled = true;
     saveBtnEl.textContent = hasExistingPrice ? 'Sin cambios' : 'Grabar';
+    if (priceKeySaveBtn) { priceKeySaveBtn.disabled = true; priceKeySaveBtn.textContent = 'Grabar'; }
   }
 
-  if (focusInput && isOpen) {
+  if (priceFooterEl && priceFooterTextEl && priceConfirmBtn && priceCancelBtn) {
+    priceFooterEl.classList.remove('is-extreme', 'is-saved');
+    if (extremeConfirm) {
+      priceFooterEl.classList.add('is-extreme');
+      priceFooterTextEl.textContent = `¿Seguro? S/ ${extremeConfirm.oldPrice.toFixed(2)} → S/ ${extremeConfirm.newPrice.toFixed(2)}`;
+      priceConfirmBtn.classList.remove('hidden');
+      priceCancelBtn.classList.remove('hidden');
+    } else if (visualKey === 'saved_just_now') {
+      priceFooterEl.classList.add('is-saved');
+      priceFooterTextEl.textContent = savedMeta && savedMeta.time ? `✓ Grabado ${savedMeta.time} · S/ ${editorState.savedPrice.toFixed(2)}` : `✓ Grabado S/ ${editorState.savedPrice.toFixed(2)}`;
+      priceConfirmBtn.classList.add('hidden');
+      priceCancelBtn.classList.add('hidden');
+    } else if (visualKey === 'saving') {
+      priceFooterTextEl.textContent = 'Grabando precio en servidor...';
+      priceConfirmBtn.classList.add('hidden');
+      priceCancelBtn.classList.add('hidden');
+    } else if (visualKey === 'error') {
+      priceFooterEl.classList.add('is-extreme');
+      priceFooterTextEl.textContent = 'No se guardó · Reintentar';
+      priceConfirmBtn.classList.add('hidden');
+      priceCancelBtn.classList.add('hidden');
+    } else if (visualKey === 'sin_guardar' && editorState.inputPrice !== null) {
+      priceFooterTextEl.textContent = editorState.hasSaved
+        ? `Antes S/ ${editorState.savedPrice.toFixed(2)} → Nuevo S/ ${editorState.inputPrice.toFixed(2)}`
+        : `Nuevo precio: S/ ${editorState.inputPrice.toFixed(2)}`;
+      priceConfirmBtn.classList.add('hidden');
+      priceCancelBtn.classList.add('hidden');
+    } else if (visualKey === 'grabado') {
+      priceFooterEl.classList.add('is-saved');
+      priceFooterTextEl.textContent = `Grabado: S/ ${editorState.savedPrice.toFixed(2)}`;
+      priceConfirmBtn.classList.add('hidden');
+      priceCancelBtn.classList.add('hidden');
+    } else {
+      priceFooterTextEl.textContent = 'Usa los chips o teclas y pulsa Grabar';
+      priceConfirmBtn.classList.add('hidden');
+      priceCancelBtn.classList.add('hidden');
+    }
+  }
+
+  if (focusInput && isOpen && (state.isDesktop || state.useNativeKeyboard)) {
     requestAnimationFrame(() => {
       inputEl.focus();
       const len = inputEl.value.length;
@@ -5863,7 +6002,7 @@ function syncPinnedPrecioUI(focusInput = false) {
  * Guarda únicamente el precio de venta por tienda (action: "actualizar_precio")
  * SIN registrar conteo, SIN incrementar tomas y SIN mover el producto a "Ya contados".
  */
-async function submitInlineStorePrice() {
+async function submitInlineStorePrice(opts = {}) {
   if (!state.pinned || !state.session || !canUserEditStorePrice() || state.pinned.precioSaving) return;
 
   if (state.priceConfirmCloseTimer) {
@@ -5877,6 +6016,7 @@ async function submitInlineStorePrice() {
 
   if (parsed === null || isNaN(parsed) || parsed <= 0) {
     playBeep('error');
+    state.pinned.precioConfirmExtreme = null;
     state.pinned.precioError = 'Ingresa un precio de venta válido mayor a 0 (S/).';
     state.pinned.precioJustSaved = false;
     syncPinnedPrecioUI(false);
@@ -5885,6 +6025,7 @@ async function submitInlineStorePrice() {
 
   const curPrice = getItemStorePrice(item, targetStore);
   if (curPrice !== null && Math.abs(curPrice - parsed) < 0.005) {
+    state.pinned.precioConfirmExtreme = null;
     state.pinned.precioError = '';
     syncPinnedPrecioUI(false);
     return;
@@ -5892,6 +6033,7 @@ async function submitInlineStorePrice() {
 
   if (!navigator.onLine) {
     playBeep('error');
+    state.pinned.precioConfirmExtreme = null;
     state.pinned.precioError = 'No se guardó · Sin conexión (pulsa Reintentar con señal).';
     state.pinned.precioJustSaved = false;
     syncPinnedPrecioUI(false);
@@ -5899,10 +6041,23 @@ async function submitInlineStorePrice() {
     return;
   }
 
-  if (!confirmExtremePriceVariation(curPrice, parsed, targetStore)) {
-    return;
+  // Confirmación inline de 2.º toque cuando la variación supera 50% sobre un precio anterior > 0
+  if (!opts.skipExtremeConfirm && isExtremePriceChange(curPrice, parsed)) {
+    const prevPending = state.pinned.precioConfirmExtreme;
+    const isSecondTap = prevPending &&
+      Math.abs(prevPending.oldPrice - curPrice) < 0.005 &&
+      Math.abs(prevPending.newPrice - parsed) < 0.005;
+    if (!isSecondTap) {
+      state.pinned.precioConfirmExtreme = { oldPrice: roundNum(Number(curPrice), 2), newPrice: parsed };
+      state.pinned.precioError = '';
+      state.pinned.precioJustSaved = false;
+      vibrate(20);
+      syncPinnedPrecioUI(false);
+      return;
+    }
   }
 
+  state.pinned.precioConfirmExtreme = null;
   state.pinned.precioSaving = true;
   state.pinned.precioError = '';
   state.pinned.precioJustSaved = false;
@@ -5934,7 +6089,7 @@ async function submitInlineStorePrice() {
       state.pinned.precioJustSaved = true;
       syncPinnedPrecioUI(false);
 
-      // Mostrar brevemente ✓ Grabado HH:MM y luego cerrar para devolver espacio al teclado en móvil
+      // Mostrar brevemente ✓ Grabado HH:MM y volver a modo CANT.
       const codeSnap = item.c;
       const storeSnap = targetStore;
       state.priceConfirmCloseTimer = setTimeout(() => {
@@ -5943,7 +6098,9 @@ async function submitInlineStorePrice() {
         if (state.pinned.precioDirty || state.pinned.precioSaving || state.pinned.precioError) return;
         state.pinned.precioJustSaved = false;
         state.pinned.precioOpen = false;
+        state.keypadMode = 'qty';
         syncPinnedPrecioUI(false);
+        syncKeypadAndInputMode({ focusOnSelect: false });
         if (state.isDesktop) {
           focusPinnedQtyInputOnDesktop();
         }
@@ -5966,56 +6123,81 @@ async function submitInlineStorePrice() {
 }
 
 /**
- * Sincroniza visibilidad del teclado 123, garantiza UN ÚNICO botón Guardar visible a la vez
- * e inputmode del campo de cantidad respetando PC (>= 900px) vs Celular (< 900px) sin borrar lo escrito.
+ * Sincroniza el teclado DUAL (CANT. vs PRECIO S/), garantiza UN ÚNICO botón Guardar visible a la vez
+ * e inputmode="none" en móvil (< 900px) mientras el operador no active el teclado nativo (123).
  */
 function syncKeypadAndInputMode(options = {}) {
   const { focusOnSelect = false, focusAfterToggle = false } = options;
   const qtyInput = document.getElementById('pinned-qty-input');
+  const priceInput = document.getElementById('pinned-precio-input');
   const keypadBox = document.getElementById('keypad-box');
+  const stripQty = document.getElementById('keypad-mode-strip-qty');
+  const stripPrice = document.getElementById('keypad-mode-strip-price');
+  const qtyGrid = document.getElementById('numeric-keypad-grid');
+  const priceGrid = document.getElementById('price-keypad-grid');
+  const qtySaveBtn = document.getElementById('btn-keypad-save');
+  const priceFooter = document.getElementById('price-keypad-footer');
   const btnToggle = document.getElementById('btn-toggle-keypad');
   const actionsRow = document.getElementById('capture-actions-row');
   const btnPanelSave = document.getElementById('btn-panel-save');
   if (!qtyInput || !keypadBox || !btnToggle || !state.pinned) return;
 
-  // Regla v8: jamás mostrar 2 botones Guardar simultáneamente
+  const isPriceMode = Boolean(state.keypadMode === 'price' && state.pinned.precioOpen && canUserEditStorePrice());
+  if (!isPriceMode && state.keypadMode === 'price') {
+    state.keypadMode = 'qty';
+  }
+
+  // Aplicar tema/modo exacto del teclado dual (misma altura total en ambos modos)
+  keypadBox.setAttribute('data-keypad-mode', isPriceMode ? 'price' : 'qty');
+  if (stripQty) stripQty.classList.toggle('hidden', isPriceMode);
+  if (stripPrice) stripPrice.classList.toggle('hidden', !isPriceMode);
+  if (qtyGrid) qtyGrid.classList.toggle('hidden', isPriceMode);
+  if (priceGrid) priceGrid.classList.toggle('hidden', !isPriceMode);
+  if (qtySaveBtn) qtySaveBtn.classList.toggle('hidden', isPriceMode);
+  if (priceFooter) priceFooter.classList.toggle('hidden', !isPriceMode);
+
+  // Regla v8: jamás mostrar 2 botones Guardar de conteo simultáneamente
   keypadBox.classList.toggle('hidden', !state.keypadOpen);
   if (btnPanelSave) btnPanelSave.classList.toggle('hidden', state.keypadOpen);
   if (actionsRow) actionsRow.classList.toggle('is-keypad-open', state.keypadOpen);
-  btnToggle.classList.toggle('is-active', state.keypadOpen);
 
   if (state.isDesktop) {
     // En PC: siempre permitir teclado físico; 123 es opcional
     qtyInput.setAttribute('inputmode', 'text');
+    if (priceInput) priceInput.setAttribute('inputmode', 'decimal');
+    btnToggle.classList.toggle('is-active', state.keypadOpen);
     btnToggle.textContent = '123';
     btnToggle.title = state.keypadOpen ? 'Ocultar teclado numérico en pantalla' : 'Mostrar teclado numérico en pantalla';
     if (focusOnSelect || focusAfterToggle) {
+      const target = isPriceMode && priceInput ? priceInput : qtyInput;
       requestAnimationFrame(() => {
-        qtyInput.focus();
-        const len = qtyInput.value.length;
-        try { qtyInput.setSelectionRange(0, len); } catch (_) { }
+        target.focus();
+        const len = target.value.length;
+        try { target.setSelectionRange(0, len); } catch (_) { }
       });
     }
   } else {
-    // En Celular (< 900px): mientras 123 esté abierto, inputmode="none" sin auto-focus nativo
-    if (state.keypadOpen) {
+    // En Celular (< 900px): mientras no haya activado teclado nativo, inputmode="none" en ambos campos
+    btnToggle.classList.toggle('is-active', state.useNativeKeyboard);
+    if (!state.useNativeKeyboard) {
       qtyInput.setAttribute('inputmode', 'none');
-      btnToggle.textContent = '⌨';
-      btnToggle.title = 'Cerrar teclado 123 y usar teclado del teléfono';
-      if (document.activeElement === qtyInput) {
-        qtyInput.blur();
-      } else if (focusOnSelect && document.activeElement && typeof document.activeElement.blur === 'function') {
+      if (priceInput) priceInput.setAttribute('inputmode', 'none');
+      btnToggle.textContent = '123';
+      btnToggle.title = 'Cambiar al teclado nativo del teléfono';
+      if (focusOnSelect && document.activeElement && (document.activeElement === qtyInput || document.activeElement === priceInput)) {
         document.activeElement.blur();
       }
     } else {
       qtyInput.setAttribute('inputmode', 'text');
-      btnToggle.textContent = '123';
-      btnToggle.title = 'Abrir teclado numérico 123';
+      if (priceInput) priceInput.setAttribute('inputmode', 'decimal');
+      btnToggle.textContent = '⌨';
+      btnToggle.title = 'Volver al teclado propio';
       if (focusAfterToggle || focusOnSelect) {
+        const target = isPriceMode && priceInput ? priceInput : qtyInput;
         requestAnimationFrame(() => {
-          qtyInput.focus();
-          const len = qtyInput.value.length;
-          try { qtyInput.setSelectionRange(len, len); } catch (_) { }
+          target.focus();
+          const len = target.value.length;
+          try { target.setSelectionRange(len, len); } catch (_) { }
         });
       }
     }
@@ -6058,11 +6240,12 @@ function pinProduct(item, options = {}) {
   }
 
   if (!state.keypadUserToggled) {
-    state.keypadOpen = !state.isDesktop;
+    state.keypadOpen = !state.isDesktop && !state.useNativeKeyboard;
   }
 
   const cleanNota = String(initialNota || '').trim();
   const hasInitPrecio = initialPrecio !== null && initialPrecio !== undefined && Number(initialPrecio) > 0;
+  state.keypadMode = hasInitPrecio ? 'price' : 'qty';
   const targetPrecioStore = initialPrecioAlmacen || getDefaultPriceStoreForSession();
   const curStoredPrice = getItemStorePrice(item, targetPrecioStore);
   const initialDraftPrice = hasInitPrecio
@@ -6086,6 +6269,7 @@ function pinProduct(item, options = {}) {
     precioSaving: false,
     precioError: '',
     precioJustSaved: false,
+    precioConfirmExtreme: null,
     priceIA: createEmptyPriceIAState(),
     decWarning: '',
     audioTexto,
@@ -6182,18 +6366,22 @@ function renderPinnedPanel(options = {}) {
   }
 
   document.getElementById('pinned-codigo').textContent = item.c;
-  document.getElementById('pinned-unidad').textContent = item.u;
+  const unitDisplay = toDisplayTitleCase(item.u);
+  document.getElementById('pinned-unidad').textContent = unitDisplay;
+  const unitHintEl = document.getElementById('keypad-qty-unit-hint');
+  if (unitHintEl) unitHintEl.textContent = unitDisplay;
   document.getElementById('pinned-dec-badge').textContent = item.dec === 1 ? 'Decimales' : 'Enteros';
-  document.getElementById('pinned-desc').textContent = item.d;
+  document.getElementById('pinned-desc').textContent = toDisplayTitleCase(item.d);
 
   const metaEl = document.getElementById('pinned-meta');
-  const famPinnedFmt = formatFamilia(item.f);
-  if (item.m && famPinnedFmt) {
-    metaEl.innerHTML = `${escapeHtml(item.m)} · <span class="detail-fam-tag">${escapeHtml(famPinnedFmt)}</span>`;
+  const marcaDisplay = toDisplayTitleCase(item.m);
+  const famPinnedFmt = toDisplayTitleCase(formatFamilia(item.f));
+  if (marcaDisplay && famPinnedFmt) {
+    metaEl.innerHTML = `${escapeHtml(marcaDisplay)} · <span class="detail-fam-tag">${escapeHtml(famPinnedFmt)}</span>`;
   } else if (famPinnedFmt) {
     metaEl.innerHTML = `<span class="detail-fam-tag">${escapeHtml(famPinnedFmt)}</span>`;
   } else {
-    metaEl.textContent = item.m || '';
+    metaEl.textContent = marcaDisplay || '';
   }
 
   const stockBadge = document.getElementById('pinned-stock-badge');
@@ -6206,41 +6394,44 @@ function renderPinnedPanel(options = {}) {
 
   document.getElementById('pinned-inactivo-badge').classList.toggle('hidden', item.a !== 0);
 
-  const photoBtn = document.getElementById('btn-pinned-photo');
-  if (item.ft === 1) {
-    photoBtn.textContent = '✓ Foto';
-    photoBtn.className = 'icon-pill-btn icon-pill-btn--photo-ok';
-  } else {
-    photoBtn.textContent = '📷 Foto';
-    photoBtn.className = 'icon-pill-btn';
-  }
-
-  // Miniatura ligera (sz=w160) exclusiva en el panel de captura (nunca en la tabla principal)
+  // Botón único interactivo de foto dentro de la miniatura izquierda
   const thumbBtn = document.getElementById('btn-pinned-thumb');
   const thumbImg = document.getElementById('pinned-thumb-img');
+  const thumbEmpty = document.getElementById('pinned-thumb-empty');
+  const thumbBadge = document.getElementById('pinned-thumb-badge');
   if (thumbBtn && thumbImg) {
     const thumbUrl = (item.ft === 1 && item.uf) ? getDriveThumbUrl(item.uf, 160) : '';
     const failedSrc = thumbImg.getAttribute('data-failed-src') || '';
-    if (thumbUrl && thumbUrl !== failedSrc) {
+    const hasPhotoOk = Boolean(thumbUrl && thumbUrl !== failedSrc);
+    thumbBtn.classList.remove('hidden');
+    thumbBtn.classList.toggle('detail-thumb-btn--empty', !hasPhotoOk);
+    if (hasPhotoOk) {
       const prevKey = thumbImg.getAttribute('data-src-key') || '';
       if (prevKey !== thumbUrl) {
         thumbImg.classList.remove('is-loaded');
         thumbImg.setAttribute('data-src-key', thumbUrl);
         thumbImg.src = thumbUrl;
       }
-      thumbBtn.classList.remove('hidden');
+      thumbImg.classList.remove('hidden');
+      if (thumbEmpty) thumbEmpty.classList.add('hidden');
+      if (thumbBadge) thumbBadge.classList.remove('hidden');
+      thumbBtn.title = 'Ver o reemplazar foto';
+      thumbBtn.setAttribute('aria-label', 'Ver o reemplazar foto');
     } else {
-      thumbBtn.classList.add('hidden');
-      if (!thumbUrl) {
-        thumbImg.classList.remove('is-loaded');
-        thumbImg.setAttribute('data-src-key', '');
-        thumbImg.removeAttribute('src');
-      }
+      thumbImg.classList.remove('is-loaded');
+      thumbImg.classList.add('hidden');
+      thumbImg.setAttribute('data-src-key', '');
+      thumbImg.removeAttribute('src');
+      if (thumbEmpty) thumbEmpty.classList.remove('hidden');
+      if (thumbBadge) thumbBadge.classList.add('hidden');
+      thumbBtn.title = 'Tomar o agregar foto';
+      thumbBtn.setAttribute('aria-label', 'Tomar o agregar foto del producto');
     }
   }
 
   document.querySelectorAll('#pinned-condiciones [data-cond]').forEach((btn) => {
     const val = btn.getAttribute('data-cond');
+    btn.textContent = toDisplayTitleCase(val);
     btn.className = 'tonal-chip' + (val === 'VENCIDO' ? ' tonal-chip--vencido' : '');
     if (val === condicion) {
       btn.classList.add(
@@ -6324,6 +6515,91 @@ function handleKeypadPress(key) {
   const qtyInput = document.getElementById('pinned-qty-input');
   if (qtyInput) qtyInput.value = expr;
   updatePinnedLiveTotalsUI();
+}
+
+function handlePriceKeypadPress(key) {
+  if (!state.pinned || !canUserEditStorePrice()) return;
+  if (state.priceConfirmCloseTimer) {
+    clearTimeout(state.priceConfirmCloseTimer);
+    state.priceConfirmCloseTimer = null;
+  }
+  vibrate(12);
+  let draft = String(state.pinned.precioDraft || '');
+
+  if (key === 'SAVE') {
+    submitInlineStorePrice();
+    return;
+  }
+  if (key === 'CLEAR') {
+    draft = '';
+  } else if (key === 'BACK') {
+    draft = draft.slice(0, -1);
+  } else if (key === 'ROUND_HALF') {
+    const cur = parseDraftPriceValue(draft);
+    if (cur !== null && cur > 0) {
+      draft = roundToHalf(cur);
+    } else {
+      playBeep('error');
+      return;
+    }
+  } else if (key === '.') {
+    if (!draft.includes('.')) {
+      draft = draft === '' ? '0.' : draft + '.';
+    }
+  } else if (key === '00') {
+    if (draft.includes('.')) {
+      const decLen = draft.split('.')[1].length;
+      if (decLen === 0) draft += '00';
+      else if (decLen === 1) draft += '0';
+    } else if (draft !== '' && draft !== '0' && draft.length < 7) {
+      draft += '00';
+    }
+  } else if (/^\d$/.test(key)) {
+    if (draft.includes('.')) {
+      const decPart = draft.split('.')[1];
+      if (decPart.length < 2) draft += key;
+    } else if (draft === '0') {
+      draft = key;
+    } else if (draft.length < 7) {
+      draft += key;
+    }
+  }
+
+  state.pinned.precioDraft = draft;
+  state.pinned.precioDirty = true;
+  state.pinned.precioError = '';
+  state.pinned.precioJustSaved = false;
+  state.pinned.precioConfirmExtreme = null;
+  syncPinnedPrecioUI(false);
+}
+
+function handleQuickQtyAdd(delta) {
+  if (!state.pinned) return;
+  vibrate(12);
+  const d = Number(delta);
+  if (!Number.isFinite(d) || d <= 0) return;
+  const ev = evaluatePinnedDraftExpr(state.pinned.expr || '');
+  const base = ev.hasValue && ev.isComplete ? ev.value : 0;
+  const next = roundNum(base + d, 4);
+  state.pinned.expr = formatQty(next);
+  const qtyInput = document.getElementById('pinned-qty-input');
+  if (qtyInput) qtyInput.value = state.pinned.expr;
+  updatePinnedLiveTotalsUI();
+}
+
+function handleQuickPriceDelta(delta) {
+  if (!state.pinned || !canUserEditStorePrice()) return;
+  if (state.priceConfirmCloseTimer) {
+    clearTimeout(state.priceConfirmCloseTimer);
+    state.priceConfirmCloseTimer = null;
+  }
+  vibrate(12);
+  state.pinned.precioDraft = applyPriceDelta(state.pinned.precioDraft, delta);
+  state.pinned.precioDirty = true;
+  state.pinned.precioError = '';
+  state.pinned.precioJustSaved = false;
+  state.pinned.precioConfirmExtreme = null;
+  syncPinnedPrecioUI(false);
 }
 
 /* ============================================================================
@@ -11675,12 +11951,24 @@ function bindEvents() {
     updatePinnedLiveTotalsUI();
   });
 
-  document.getElementById('btn-pinned-photo').addEventListener('click', () => {
-    if (!state.pinned) return;
-    const item = state.pinned.item;
-    if (item.ft === 1 && item.uf) openPhotoViewerModal(item.c);
-    else triggerCamera({ mode: 'catalog', codigo: item.c, reemplazar: false });
-  });
+  const ensureQtyKeypadMode = () => {
+    if (!state.pinned || state.isDesktop) return;
+    if (state.pinned.precioOpen) {
+      state.pinned.precioOpen = false;
+      state.pinned.precioError = '';
+      state.pinned.precioJustSaved = false;
+      state.pinned.precioConfirmExtreme = null;
+      syncPinnedPrecioUI(false);
+    }
+    state.keypadMode = 'qty';
+    if (!state.useNativeKeyboard && !state.keypadOpen) {
+      state.keypadOpen = true;
+    }
+    syncKeypadAndInputMode({ focusOnSelect: false });
+  };
+  qtyInput.addEventListener('pointerdown', ensureQtyKeypadMode);
+  qtyInput.addEventListener('focus', ensureQtyKeypadMode);
+  qtyInput.addEventListener('click', ensureQtyKeypadMode);
 
   const pinnedThumbBtn = document.getElementById('btn-pinned-thumb');
   const pinnedThumbImg = document.getElementById('pinned-thumb-img');
@@ -11692,13 +11980,22 @@ function bindEvents() {
       const failedKey = pinnedThumbImg.getAttribute('data-src-key') || '';
       if (failedKey) pinnedThumbImg.setAttribute('data-failed-src', failedKey);
       pinnedThumbImg.classList.remove('is-loaded');
+      pinnedThumbImg.classList.add('hidden');
       pinnedThumbImg.removeAttribute('src');
-      pinnedThumbBtn.classList.add('hidden');
+      const thumbEmpty = document.getElementById('pinned-thumb-empty');
+      const thumbBadge = document.getElementById('pinned-thumb-badge');
+      pinnedThumbBtn.classList.add('detail-thumb-btn--empty');
+      if (thumbEmpty) thumbEmpty.classList.remove('hidden');
+      if (thumbBadge) thumbBadge.classList.add('hidden');
+      pinnedThumbBtn.title = 'Tomar o agregar foto';
+      pinnedThumbBtn.setAttribute('aria-label', 'Tomar o agregar foto del producto');
     });
     pinnedThumbBtn.addEventListener('click', () => {
       if (!state.pinned) return;
       const item = state.pinned.item;
-      if (item.ft === 1 && item.uf) openPhotoViewerModal(item.c);
+      const hasValidThumb = item.ft === 1 && item.uf && !pinnedThumbImg.classList.contains('hidden');
+      if (hasValidThumb || (item.ft === 1 && item.uf)) openPhotoViewerModal(item.c);
+      else triggerCamera({ mode: 'catalog', codigo: item.c, reemplazar: false });
     });
   }
 
@@ -11791,17 +12088,41 @@ function bindEvents() {
     state.pinned.precioOpen = !state.pinned.precioOpen;
     state.pinned.precioError = '';
     state.pinned.precioJustSaved = false;
+    state.pinned.precioConfirmExtreme = null;
     if (state.pinned.precioOpen && !state.pinned.precioDirty) {
       const targetStore = state.pinned.precioAlmacen || getDefaultPriceStoreForSession();
       const curPrice = getItemStorePrice(state.pinned.item, targetStore);
       state.pinned.precioDraft = curPrice !== null && curPrice > 0 ? curPrice.toFixed(2) : '';
     }
+    if (state.pinned.precioOpen) {
+      state.keypadMode = 'price';
+      if (!state.isDesktop && !state.useNativeKeyboard) {
+        state.keypadOpen = true;
+      }
+    } else {
+      state.keypadMode = 'qty';
+    }
     syncPinnedPrecioUI(state.pinned.precioOpen);
+    syncKeypadAndInputMode({ focusOnSelect: false });
     if (!state.pinned.precioOpen) {
       if (state.isDesktop) focusPinnedQtyInputOnDesktop();
       else pinnedPrecioInput.blur();
     }
   };
+
+  const ensurePriceKeypadMode = () => {
+    if (!state.pinned || state.isDesktop || !canUserEditStorePrice()) return;
+    state.pinned.precioOpen = true;
+    state.keypadMode = 'price';
+    if (!state.useNativeKeyboard && !state.keypadOpen) {
+      state.keypadOpen = true;
+    }
+    syncPinnedPrecioUI(false);
+    syncKeypadAndInputMode({ focusOnSelect: false });
+  };
+  pinnedPrecioInput.addEventListener('pointerdown', ensurePriceKeypadMode);
+  pinnedPrecioInput.addEventListener('focus', ensurePriceKeypadMode);
+  pinnedPrecioInput.addEventListener('click', ensurePriceKeypadMode);
 
   btnPanelPrecio.addEventListener('click', toggleInlinePriceBox);
   if (headerPriceBadge) {
@@ -11828,6 +12149,7 @@ function bindEvents() {
     state.pinned.precioDirty = false;
     state.pinned.precioError = '';
     state.pinned.precioJustSaved = false;
+    state.pinned.precioConfirmExtreme = null;
     vibrate(12);
     syncPinnedPrecioUI(true);
   });
@@ -11852,6 +12174,7 @@ function bindEvents() {
     state.pinned.precioDirty = true;
     state.pinned.precioError = '';
     state.pinned.precioJustSaved = false;
+    state.pinned.precioConfirmExtreme = null;
     syncPinnedPrecioUI(false);
   });
 
@@ -11870,13 +12193,16 @@ function bindEvents() {
       state.pinned.precioOpen = false;
       state.pinned.precioError = '';
       state.pinned.precioJustSaved = false;
+      state.pinned.precioConfirmExtreme = null;
+      state.keypadMode = 'qty';
       syncPinnedPrecioUI(false);
+      syncKeypadAndInputMode({ focusOnSelect: false });
       if (state.isDesktop) focusPinnedQtyInputOnDesktop();
       else pinnedPrecioInput.blur();
     }
   });
 
-  btnSaveInlinePrecio.addEventListener('click', submitInlineStorePrice);
+  btnSaveInlinePrecio.addEventListener('click', () => submitInlineStorePrice());
 
   const btnCloseInlinePrecio = document.getElementById('btn-close-inline-precio');
   if (btnCloseInlinePrecio) {
@@ -11889,7 +12215,10 @@ function bindEvents() {
       state.pinned.precioOpen = false;
       state.pinned.precioError = '';
       state.pinned.precioJustSaved = false;
+      state.pinned.precioConfirmExtreme = null;
+      state.keypadMode = 'qty';
       syncPinnedPrecioUI(false);
+      syncKeypadAndInputMode({ focusOnSelect: false });
       if (state.isDesktop) focusPinnedQtyInputOnDesktop();
       else pinnedPrecioInput.blur();
     });
@@ -12056,19 +12385,76 @@ function bindEvents() {
     btnModalPrecioRetailCopy.addEventListener('click', () => copyRetailSearchText(modalPrecioRetailQuery.value, btnModalPrecioRetailCopy));
   }
 
-  // --- Toggle Teclado Numérico 123 / ⌨ (preserva state.pinned.expr) ---
+  // --- Toggle Teclado Dual propio (inputmode="none") vs nativo (123 / ⌨) ---
   document.getElementById('btn-toggle-keypad').addEventListener('click', () => {
     if (!state.pinned) return;
-    state.keypadUserToggled = true;
-    state.keypadOpen = !state.keypadOpen;
-    syncKeypadAndInputMode({ focusAfterToggle: true });
+    if (state.isDesktop) {
+      state.keypadUserToggled = true;
+      state.keypadOpen = !state.keypadOpen;
+      syncKeypadAndInputMode({ focusAfterToggle: true });
+    } else {
+      state.useNativeKeyboard = !state.useNativeKeyboard;
+      state.keypadOpen = !state.useNativeKeyboard;
+      state.keypadUserToggled = true;
+      syncKeypadAndInputMode({ focusAfterToggle: true });
+    }
   });
+
+  const btnKeypadCollapse = document.getElementById('btn-keypad-collapse');
+  if (btnKeypadCollapse) {
+    btnKeypadCollapse.addEventListener('click', () => {
+      if (!state.pinned) return;
+      state.keypadOpen = false;
+      state.keypadUserToggled = true;
+      syncKeypadAndInputMode({ focusOnSelect: false });
+    });
+  }
+
+  const stripQtyEl = document.getElementById('keypad-mode-strip-qty');
+  if (stripQtyEl) {
+    stripQtyEl.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-qty-quick]');
+      if (!chip) return;
+      handleQuickQtyAdd(chip.getAttribute('data-qty-quick'));
+    });
+  }
+
+  const stripPriceEl = document.getElementById('keypad-mode-strip-price');
+  if (stripPriceEl) {
+    stripPriceEl.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-price-delta]');
+      if (!chip) return;
+      handleQuickPriceDelta(chip.getAttribute('data-price-delta'));
+    });
+  }
 
   document.getElementById('numeric-keypad-grid').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-num-key]');
     if (!btn || btn.disabled) return;
     handleKeypadPress(btn.getAttribute('data-num-key'));
   });
+
+  const priceKeypadGrid = document.getElementById('price-keypad-grid');
+  if (priceKeypadGrid) {
+    priceKeypadGrid.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-price-key]');
+      if (!btn || btn.disabled) return;
+      handlePriceKeypadPress(btn.getAttribute('data-price-key'));
+    });
+  }
+
+  const btnPriceConfirm = document.getElementById('btn-price-keypad-confirm');
+  if (btnPriceConfirm) {
+    btnPriceConfirm.addEventListener('click', () => submitInlineStorePrice({ skipExtremeConfirm: true }));
+  }
+  const btnPriceCancel = document.getElementById('btn-price-keypad-cancel');
+  if (btnPriceCancel) {
+    btnPriceCancel.addEventListener('click', () => {
+      if (!state.pinned) return;
+      state.pinned.precioConfirmExtreme = null;
+      syncPinnedPrecioUI(false);
+    });
+  }
 
   const btnSaveCountTop = document.getElementById('btn-save-count-top');
   if (btnSaveCountTop) {
